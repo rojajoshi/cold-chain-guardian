@@ -1,0 +1,83 @@
+{
+  "_note": "HANDOVER CONTRACT. The engine (fusion + risk model + ranker) writes this. The agent and dashboard read it. Fake values: both halves can build against this file straight away.",
+  "generated_at": "2026-11-20T10:15:00+11:00",
+  "incidents": [
+    {
+      "rank": 1,
+      "truck_id": "T09",
+      "tier": 1,
+      "cause": "suspicious",
+      "signals": {
+        "tracker": "dark",
+        "driver_phone": "unreachable",
+        "network": "healthy",
+        "suburb": "Werribee",
+        "postcode": "3030"
+      },
+      "minutes_since_last_reading": 14,
+      "last_temp_c": 3.1,
+      "worst_case_minutes_left": 190,
+      "p_fail": 0.6,
+      "p_loss": 0.5,
+      "spoilage_risk_aud": 5700,
+      "security_risk_aud": 7500,
+      "score": 13200,
+      "default_action": "Escalate to ops + security"
+    },
+    {
+      "rank": 2,
+      "truck_id": "T07",
+      "tier": 2,
+      "cause": "off_route",
+      "signals": {
+        "tracker": "dark",
+        "driver_phone": "off_route",
+        "network": "healthy",
+        "suburb": "Altona North",
+        "postcode": "3025"
+      },
+      "minutes_since_last_reading": 12,
+      "last_temp_c": 4.2,
+      "worst_case_minutes_left": 130,
+      "p_fail": 0.3,
+      "p_loss": 0.3,
+      "spoilage_risk_aud": 12600,
+      "security_risk_aud": 12600,
+      "score": 25200,
+      "default_action": "Call driver now, prepare reroute to D_LAVERTON"
+    },
+    {
+      "rank": 5,
+      "truck_id": "T05",
+      "tier": 2,
+      "cause": "no_coverage",
+      "signals": {
+        "tracker": "dark",
+        "driver_phone": "unreachable",
+        "network": "current_outage",
+        "suburb": "Footscray",
+        "postcode": "3011"
+      },
+      "minutes_since_last_reading": 20,
+      "last_temp_c": 2.5,
+      "worst_case_minutes_left": 240,
+      "p_fail": 0.05,
+      "p_loss": 0.0,
+      "spoilage_risk_aud": 200,
+      "security_risk_aud": 0,
+      "score": 200,
+      "default_action": "Wait, escalate if outage outlasts worst-case safe time"
+    }
+  ],
+  "planned_outage_warnings": [
+    {
+      "truck_id": "T03",
+      "suburb": "Geelong West",
+      "postcode": "3218",
+      "minutes_until_outage": 40,
+      "outage_minutes": 142,
+      "action": "Pre-cool to 3 C now, confirm driver backup contact"
+    }
+  ],
+  "dollars_saved_aud": 0
+}

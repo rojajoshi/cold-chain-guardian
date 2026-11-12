@@ -1,0 +1,18 @@
+# Backend / API calls
+fastapi
+uvicorn
+requests
+python-dotenv
+
+# Data & model
+pandas
+numpy
+scikit-learn
+
+# Dashboard
+streamlit
+pydeck
+folium
+streamlit-folium
+
+# AI agent: add the LLM SDK once we pick one (e.g. anthropic or openai)

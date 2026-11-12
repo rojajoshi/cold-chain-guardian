@@ -1,0 +1,20 @@
+[
+  {
+    "route_id": "R_GEELONG",
+    "name": "Melbourne CBD to Geelong West",
+    "circles": [
+      {"lat": -37.8136, "lng": 144.9631, "radius_m": 2000, "suburb": "Melbourne", "state": "VIC", "postcode": "3000"},
+      {"lat": -37.8650, "lng": 144.8300, "radius_m": 2000, "suburb": "Altona North", "state": "VIC", "postcode": "3025"},
+      {"lat": -37.9600, "lng": 144.6600, "radius_m": 2000, "suburb": "Werribee", "state": "VIC", "postcode": "3030"},
+      {"lat": -38.1450, "lng": 144.3400, "radius_m": 2000, "suburb": "Geelong West", "state": "VIC", "postcode": "3218"}
+    ]
+  },
+  {
+    "route_id": "R_FOOTSCRAY",
+    "name": "Melbourne CBD to Footscray depot",
+    "circles": [
+      {"lat": -37.8136, "lng": 144.9631, "radius_m": 2000, "suburb": "Melbourne", "state": "VIC", "postcode": "3000"},
+      {"lat": -37.8000, "lng": 144.9000, "radius_m": 2000, "suburb": "Footscray", "state": "VIC", "postcode": "3011"}
+    ]
+  }
+]

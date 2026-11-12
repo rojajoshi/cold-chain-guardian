@@ -1,0 +1,57 @@
+[
+  {
+    "truck_id": "T04",
+    "load": "Vaccines",
+    "load_value_aud": 42000,
+    "t_min_c": 2,
+    "t_max_c": 8,
+    "tracker_msisdn": "61412345604",
+    "driver_phone": "+61412345678",
+    "route_id": "R_GEELONG",
+    "scenario": "tracker fault, phone on route (TRUE)"
+  },
+  {
+    "truck_id": "T03",
+    "load": "Insulin",
+    "load_value_aud": 30000,
+    "t_min_c": 2,
+    "t_max_c": 8,
+    "tracker_msisdn": "61412345603",
+    "driver_phone": "+61412345679",
+    "route_id": "R_GEELONG",
+    "scenario": "planned outage ahead in Geelong West 3218, pre-cool"
+  },
+  {
+    "truck_id": "T05",
+    "load": "Dairy",
+    "load_value_aud": 8000,
+    "t_min_c": 0,
+    "t_max_c": 5,
+    "tracker_msisdn": "61412345605",
+    "driver_phone": "+61400004224",
+    "route_id": "R_FOOTSCRAY",
+    "scenario": "current outage in Footscray 3011, phone unreachable, no coverage"
+  },
+  {
+    "truck_id": "T07",
+    "load": "Vaccines",
+    "load_value_aud": 42000,
+    "t_min_c": 2,
+    "t_max_c": 8,
+    "tracker_msisdn": "61412345607",
+    "driver_phone": "+61400002001",
+    "route_id": "R_GEELONG",
+    "scenario": "phone off route (FALSE), something's wrong"
+  },
+  {
+    "truck_id": "T09",
+    "load": "Seafood",
+    "load_value_aud": 15000,
+    "t_min_c": 0,
+    "t_max_c": 4,
+    "tracker_msisdn": "61412345609",
+    "driver_phone": "+61400004224",
+    "route_id": "R_GEELONG",
+    "scenario": "phone unreachable + healthy network, suspicious"
+  }
+]
