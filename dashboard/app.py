@@ -12,7 +12,7 @@ st.set_page_config(page_title="Cold-Chain Guardian", layout="wide")
 st.title("Cold-Chain Guardian")
 
 data = json.loads((Path(__file__).parent.parent / "data" / "sample_incidents.json").read_text())
-st.metric("Loads protected (simulated)", f"${data[dollars_saved_aud]:,}")
+st.metric("Loads protected (simulated)", f"${data['dollars_saved_aud']:,}")
 st.subheader("Ranked incidents")
 st.dataframe([{k: v for k, v in i.items() if k != "signals"} for i in data["incidents"]])
 st.subheader("Planned outage warnings")
