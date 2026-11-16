@@ -4,12 +4,19 @@ Base URL comes from TELSTRA_BASE_URL in .env. Tokens expire after 60 min.
 For now we use a token generated on the sandbox page (TELSTRA_TOKEN).
 """
 import os
+import uuid
+from urllib.parse import urlencode
 
+import requests
 from dotenv import load_dotenv
 
 load_dotenv()
 
-BASE_URL = os.getenv("TELSTRA_BASE_URL")
+BASE_URL = os.getenv(
+    "TELSTRA_BASE_URL",
+    "https://prod.okapi.ogw.evolve.okapi.telstra.com/telstradev/v1/sandbox",
+).rstrip("/")
+TIMEOUT_S = 15
 
 
 class TelstraError(Exception):
@@ -29,3 +36,29 @@ def get_token() -> str:
             "TELSTRA_TOKEN is empty. Generate a token on the sandbox page and paste it into .env"
         )
     return token
+
+
+def _headers() -> dict:
+    return {
+        "Authorization": f"Bearer {get_token()}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Accept-Charset": "utf-8",
+        "Content-Language": "en-au",
+        "Correlation-Id": str(uuid.uuid4()),
+    }
+
+
+def call(method: str, path: str, params: dict | None = None, body: dict | None = None):
+    """Call a sandbox endpoint and return the parsed JSON body.
+
+    Raises TelstraError for non-2xx responses.
+    """
+    url = f"{BASE_URL}/{path.lstrip('/')}"
+    if params:
+        url += "?" + urlencode(params)
+    resp = requests.request(method, url, headers=_headers(), json=body, timeout=TIMEOUT_S)
+    data = resp.json()
+    if not resp.ok:
+        raise TelstraError(resp.status_code, data)
+    return data
