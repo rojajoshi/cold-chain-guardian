@@ -5,7 +5,7 @@ For now we use a token generated on the sandbox page (TELSTRA_TOKEN).
 """
 import os
 import uuid
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import requests
 from dotenv import load_dotenv
@@ -56,7 +56,8 @@ def call(method: str, path: str, params: dict | None = None, body: dict | None =
     """
     url = f"{BASE_URL}/{path.lstrip('/')}"
     if params:
-        url += "?" + urlencode(params)
+        # The API rejects '+' for spaces ("Geelong West"), so encode as %20.
+        url += "?" + urlencode(params, quote_via=quote)
     resp = requests.request(method, url, headers=_headers(), json=body, timeout=TIMEOUT_S)
     data = resp.json()
     if not resp.ok:
