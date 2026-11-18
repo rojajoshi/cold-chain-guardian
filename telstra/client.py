@@ -52,14 +52,20 @@ def _headers() -> dict:
 def call(method: str, path: str, params: dict | None = None, body: dict | None = None):
     """Call a sandbox endpoint and return the parsed JSON body.
 
-    Raises TelstraError for non-2xx responses.
+    Raises TelstraError for non-2xx responses (the body is kept so callers can
+    read error codes such as LOCATION_VERIFICATION.UNABLE_TO_LOCATE).
     """
     url = f"{BASE_URL}/{path.lstrip('/')}"
     if params:
         # The API rejects '+' for spaces ("Geelong West"), so encode as %20.
         url += "?" + urlencode(params, quote_via=quote)
     resp = requests.request(method, url, headers=_headers(), json=body, timeout=TIMEOUT_S)
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError:
+        data = resp.text
+    if resp.status_code == 401:
+        raise TelstraError(401, "Token rejected or expired. Generate a new one on the sandbox page.")
     if not resp.ok:
         raise TelstraError(resp.status_code, data)
     return data
