@@ -88,3 +88,17 @@ def network_state(suburb: str, state: str, postcode: str) -> str:
             return PLANNED_OUTAGE
     return HEALTHY
 
+
+if __name__ == "__main__":
+    tests = [
+        ("Footscray", "VIC", "3011"),
+        ("Geelong West", "VIC", "3218"),
+        ("Melbourne", "VIC", "3000"),
+    ]
+    for suburb, state, postcode in tests:
+        status = get_status(suburb, state, postcode)
+        print(f"{suburb} {postcode}: {network_state(suburb, state, postcode)}")
+        for o in current_outages(status) + planned_outages(status):
+            hours = o.duration_s / 3600
+            print(f"  {o.window}: {o.start:%d %b %H:%M} -> {o.end:%H:%M} ({hours:.1f} h), "
+                  f"{o.root_cause}, {o.technology}")
