@@ -17,6 +17,10 @@ from telstra.client import call
 
 PATH = "/network-availability/v1/status"
 
+HEALTHY = "healthy"
+CURRENT_OUTAGE = "current_outage"
+PLANNED_OUTAGE = "planned_outage"
+
 
 @dataclass
 class Outage:
@@ -65,3 +69,22 @@ def planned_outages(status: dict) -> list[Outage]:
     items = [_to_outage(i, "near_future") for i in status.get("near_future", [])]
     items += [_to_outage(i, "far_future") for i in status.get("far_future", [])]
     return sorted(items, key=lambda o: o.start)
+
+
+def network_state(suburb: str, state: str, postcode: str) -> str:
+    """One word for signal fusion: healthy / current_outage / planned_outage.
+
+    planned_outage only counts if a planned window covers *now*; future windows
+    are handled by the outage planner, not by fusion.
+    """
+    status = get_status(suburb, state, postcode)
+    now = datetime.now(ZoneInfo("Australia/Melbourne"))
+    for outage in current_outages(status):
+        if outage.is_planned:
+            return PLANNED_OUTAGE
+        return CURRENT_OUTAGE
+    for outage in planned_outages(status):
+        if outage.start <= now <= outage.end:
+            return PLANNED_OUTAGE
+    return HEALTHY
+
