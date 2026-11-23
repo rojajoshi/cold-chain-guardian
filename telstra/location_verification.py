@@ -50,3 +50,26 @@ def verify(phone: str, lat: float, lng: float, radius_m: int = 2000) -> str:
         raise
     return str(data.get("verificationResult", "")).upper()
 
+
+def verify_circle(phone: str, circle: dict) -> str:
+    """Verify against one route circle from data/routes.json."""
+    return verify(phone, circle["lat"], circle["lng"], circle.get("radius_m", 2000))
+
+
+if __name__ == "__main__":
+    melbourne = {"lat": -37.8136, "lng": 144.9631, "radius_m": 2000}
+    tests = [
+        ("+61412345678", "TRUE"),
+        ("+61400002001", "FALSE"),
+        ("+61400002002", "PARTIAL"),
+        ("+61400004224", "UNREACHABLE"),
+        ("+61400000403", "error 403"),
+        ("+61400000404", "error 404"),
+    ]
+    for phone, expected in tests:
+        try:
+            got = verify_circle(phone, melbourne)
+        except TelstraError as err:
+            got = f"error {err.status}"
+        mark = "ok" if got == expected else "MISMATCH"
+        print(f"{phone}: {got:<12} (expected {expected}) {mark}")
