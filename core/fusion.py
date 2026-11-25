@@ -45,12 +45,12 @@ def diagnose(tracker: str, phone: str, network: str) -> str | None:
     """Most likely cause for a truck. None if the tracker is still online."""
     if tracker != DARK:
         return None
-    if network == PLANNED_OUTAGE:
-        return EXPECTED_GAP
     if phone == PHONE_OFF_ROUTE:
-        return OFF_ROUTE
+        return OFF_ROUTE                      # row 3: any network
+    if network == PLANNED_OUTAGE:
+        return EXPECTED_GAP                   # row 6: already flagged, pre-cooled
     if phone == PHONE_ON_ROUTE:
-        return TRACKER_FAULT if network == HEALTHY else PATCHY_COVERAGE
+        return TRACKER_FAULT if network == HEALTHY else PATCHY_COVERAGE   # rows 1, 2
     if phone == PHONE_UNREACHABLE:
-        return SUSPICIOUS if network == HEALTHY else NO_COVERAGE
+        return SUSPICIOUS if network == HEALTHY else NO_COVERAGE          # rows 4, 5
     raise ValueError(f"Unknown phone signal: {phone!r}")

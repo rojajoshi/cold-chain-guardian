@@ -10,6 +10,7 @@ from core.fusion import diagnose, phone_signal
     ("on_route", "current_outage", "patchy_coverage"),   # row 2
     ("off_route", "healthy", "off_route"),               # row 3
     ("off_route", "current_outage", "off_route"),        # row 3, any network
+    ("off_route", "planned_outage", "off_route"),        # off route beats expected gap
     ("unreachable", "healthy", "suspicious"),            # row 4
     ("unreachable", "current_outage", "no_coverage"),    # row 5
     ("unreachable", "planned_outage", "expected_gap"),   # row 6
