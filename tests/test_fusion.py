@@ -1,6 +1,6 @@
 import pytest
 
-from core.fusion import diagnose
+from core.fusion import diagnose, phone_signal
 
 
 # ---- the README decision table, one test per row
@@ -21,3 +21,21 @@ def test_decision_table(phone, network, cause):
 
 def test_online_tracker_has_no_cause():
     assert diagnose("online", "unreachable", "healthy") is None
+
+
+# ---- PARTIAL handling
+
+def test_one_partial_is_on_route_two_in_a_row_is_off_route():
+    signal, streak = phone_signal("PARTIAL", 0)
+    assert (signal, streak) == ("on_route", 1)
+    signal, streak = phone_signal("PARTIAL", streak)
+    assert (signal, streak) == ("off_route", 2)
+
+
+def test_partial_streak_resets_on_clear_result():
+    assert phone_signal("TRUE", 1) == ("on_route", 0)
+
+
+def test_unknown_result_is_an_error():
+    with pytest.raises(ValueError):
+        phone_signal("MAYBE")
