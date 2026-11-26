@@ -1,13 +1,21 @@
 """Signal fusion: tracker + driver phone + network -> most likely cause.
 
+Input:  C1 truck state (truck fields + position + suburb + temps + tracker_status).
+Output: C2 = the same dict plus "cause" and "signals", which core.ranker reads.
+
 Causes (see the Decision Logic table in README.md):
   tracker_fault, patchy_coverage, off_route, suspicious, no_coverage, expected_gap
-Online trucks get cause None.
+Online trucks get cause None and are skipped by the ranker.
 """
+import json
+from pathlib import Path
+
 from telstra import location_verification as lv
 from telstra import network_availability as na
 
-# Causes
+DATA = Path(__file__).resolve().parent.parent / "data"
+
+# Causes (must match core.risk_model.RISK_TABLE)
 TRACKER_FAULT = "tracker_fault"
 PATCHY_COVERAGE = "patchy_coverage"
 OFF_ROUTE = "off_route"
@@ -22,6 +30,8 @@ HEALTHY, CURRENT_OUTAGE, PLANNED_OUTAGE = na.HEALTHY, na.CURRENT_OUTAGE, na.PLAN
 
 PARTIALS_BEFORE_OFF_ROUTE = 2
 
+
+# ---------------------------------------------------------------- pure rules
 
 def phone_signal(lv_result: str, partial_streak: int = 0) -> tuple[str, int]:
     """Map a Location Verification result to a phone signal.
@@ -54,3 +64,47 @@ def diagnose(tracker: str, phone: str, network: str) -> str | None:
     if phone == PHONE_UNREACHABLE:
         return SUSPICIOUS if network == HEALTHY else NO_COVERAGE          # rows 4, 5
     raise ValueError(f"Unknown phone signal: {phone!r}")
+
+
+# ---------------------------------------------------------------- API calls
+
+def _network_signal(truck: dict) -> str:
+    """Network state at the truck's suburb. Planner-flagged gaps count as planned outages."""
+    if truck.get("planned_outage_flagged"):
+        return PLANNED_OUTAGE
+    return na.network_state(truck["suburb"], truck["state"], truck["postcode"])
+
+
+def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None) -> dict:
+    """Turn one C1 truck into a C2 object (adds cause + signals).
+
+    routes: route_id -> list of circles (from data/routes.json).
+    partial_streaks: truck_id -> PARTIAL count, kept between cycles by the caller.
+    """
+    partial_streaks = {} if partial_streaks is None else partial_streaks
+    tracker = truck.get("tracker_status", ONLINE)
+    fused = dict(truck)
+
+    if tracker != DARK:
+        partial_streaks.pop(truck["truck_id"], None)
+        fused.update(cause=None, signals={"tracker": tracker})
+        return fused
+
+    network = _network_signal(truck)
+    circle = routes[truck["route_id"]][truck.get("circle_index", 0)]
+    result = lv.verify_circle(truck["driver_phone"], circle)
+    phone, partial_streaks[truck["truck_id"]] = phone_signal(
+        result, partial_streaks.get(truck["truck_id"], 0))
+
+    fused.update(cause=diagnose(tracker, phone, network),
+                 signals={"tracker": tracker, "driver_phone": phone, "network": network})
+    return fused
+
+
+def fuse_fleet(trucks: list[dict], routes: dict, partial_streaks: dict | None = None) -> list[dict]:
+    """Fuse every truck."""
+    return [fuse_truck(t, routes, partial_streaks) for t in trucks]
+
+
+def load_routes(path: Path = DATA / "routes.json") -> dict:
+    return {r["route_id"]: r["circles"] for r in json.loads(path.read_text())}

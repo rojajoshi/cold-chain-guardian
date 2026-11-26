@@ -1,6 +1,39 @@
 import pytest
 
-from core.fusion import diagnose, phone_signal
+from core import fusion
+from core.fusion import diagnose, fuse_truck, phone_signal
+
+ROUTES = {"R1": [{"lat": -37.81, "lng": 144.96, "radius_m": 2000}]}
+
+
+def make_truck(**overrides) -> dict:
+    truck = {
+        "truck_id": "T07", "route_id": "R1", "circle_index": 0,
+        "driver_phone": "+61412345678", "tracker_status": "dark",
+        "suburb": "Werribee", "state": "VIC", "postcode": "3030",
+    }
+    truck.update(overrides)
+    return truck
+
+
+@pytest.fixture
+def fake_apis(monkeypatch):
+    """Replace both Telstra calls. Set .network / .phone to control the results."""
+    class Fake:
+        network = "healthy"
+        phone = "TRUE"
+        network_calls = 0
+
+    def network_state(suburb, state, postcode):
+        Fake.network_calls += 1
+        return Fake.network
+
+    def verify_circle(phone, circle):
+        return Fake.phone
+
+    monkeypatch.setattr(fusion.na, "network_state", network_state)
+    monkeypatch.setattr(fusion.lv, "verify_circle", verify_circle)
+    return Fake
 
 
 # ---- the README decision table, one test per row
@@ -40,3 +73,35 @@ def test_partial_streak_resets_on_clear_result():
 def test_unknown_result_is_an_error():
     with pytest.raises(ValueError):
         phone_signal("MAYBE")
+
+
+def test_partial_streak_carries_across_cycles(fake_apis):
+    fake_apis.phone = "PARTIAL"
+    streaks = {}
+    first = fuse_truck(make_truck(), ROUTES, streaks)
+    second = fuse_truck(make_truck(), ROUTES, streaks)
+    assert first["cause"] == "tracker_fault"
+    assert second["cause"] == "off_route"
+
+
+# ---- fuse_truck with (fake) API calls
+
+def test_fuse_truck_adds_cause_and_signals(fake_apis):
+    fake_apis.network, fake_apis.phone = "healthy", "UNREACHABLE"
+    out = fuse_truck(make_truck(load="Seafood"), ROUTES)
+    assert out["cause"] == "suspicious"
+    assert out["signals"] == {"tracker": "dark", "driver_phone": "unreachable", "network": "healthy"}
+    assert out["load"] == "Seafood"   # C1 fields are kept
+
+
+def test_online_truck_skips_api_calls(fake_apis):
+    out = fuse_truck(make_truck(tracker_status="online"), ROUTES)
+    assert out["cause"] is None
+    assert fake_apis.network_calls == 0
+
+
+def test_planner_flag_means_expected_gap(fake_apis):
+    fake_apis.phone = "UNREACHABLE"
+    out = fuse_truck(make_truck(planned_outage_flagged=True), ROUTES)
+    assert out["cause"] == "expected_gap"
+    assert fake_apis.network_calls == 0
