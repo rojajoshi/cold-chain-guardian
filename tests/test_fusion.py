@@ -2,6 +2,7 @@ import pytest
 
 from core import fusion
 from core.fusion import diagnose, fuse_fleet, fuse_truck, phone_signal
+from telstra.client import TelstraError
 
 ROUTES = {"R1": [{"lat": -37.81, "lng": 144.96, "radius_m": 2000}]}
 
@@ -26,9 +27,13 @@ def fake_apis(monkeypatch):
 
     def network_state(suburb, state, postcode):
         Fake.network_calls += 1
+        if isinstance(Fake.network, Exception):
+            raise Fake.network
         return Fake.network
 
     def verify_circle(phone, circle):
+        if isinstance(Fake.phone, Exception):
+            raise Fake.phone
         return Fake.phone
 
     monkeypatch.setattr(fusion.na, "network_state", network_state)
@@ -112,3 +117,17 @@ def test_network_lookup_cached_per_suburb(fake_apis):
               make_truck(truck_id="C", suburb="Footscray", postcode="3011")]
     fuse_fleet(trucks, ROUTES)
     assert fake_apis.network_calls == 2
+
+
+def test_api_failure_errs_towards_higher_priority(fake_apis):
+    fake_apis.network = TelstraError(500, "server error")
+    fake_apis.phone = TelstraError(404, "not found")
+    out = fuse_truck(make_truck(), ROUTES)
+    assert out["cause"] == "suspicious"
+    assert len(out["fusion_warnings"]) == 2
+
+
+def test_expired_token_stops_the_run(fake_apis):
+    fake_apis.phone = TelstraError(401, "expired")
+    with pytest.raises(TelstraError):
+        fuse_truck(make_truck(), ROUTES)

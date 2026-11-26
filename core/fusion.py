@@ -12,6 +12,7 @@ from pathlib import Path
 
 from telstra import location_verification as lv
 from telstra import network_availability as na
+from telstra.client import TelstraError
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 
@@ -68,14 +69,35 @@ def diagnose(tracker: str, phone: str, network: str) -> str | None:
 
 # ---------------------------------------------------------------- API calls
 
-def _network_signal(truck: dict, cache: dict) -> str:
-    """Network state at the truck's suburb. Planner-flagged gaps count as planned outages."""
+def _network_signal(truck: dict, cache: dict, warnings: list) -> str:
+    """Network state at the truck's suburb. Planner-flagged gaps count as planned outages.
+
+    If the lookup fails we assume HEALTHY, which pushes the truck towards a
+    higher-priority cause, so a failure never hides a real problem.
+    """
     if truck.get("planned_outage_flagged"):
         return PLANNED_OUTAGE
     key = (truck["suburb"], truck["state"], truck["postcode"])
     if key not in cache:
-        cache[key] = na.network_state(*key)
+        try:
+            cache[key] = na.network_state(*key)
+        except TelstraError as err:
+            if err.status == 401:
+                raise
+            warnings.append("network check failed, assumed healthy")
+            return HEALTHY
     return cache[key]
+
+
+def _phone_check(truck: dict, circle: dict, warnings: list) -> str:
+    """Location Verification result for the driver phone. Failures count as UNREACHABLE."""
+    try:
+        return lv.verify_circle(truck["driver_phone"], circle)
+    except TelstraError as err:
+        if err.status == 401:
+            raise
+        warnings.append(f"phone check failed ({err.status}), assumed unreachable")
+        return lv.UNREACHABLE
 
 
 def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None,
@@ -84,6 +106,7 @@ def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None,
 
     routes: route_id -> list of circles (from data/routes.json).
     partial_streaks: truck_id -> PARTIAL count, kept between cycles by the caller.
+    A 401 on the phone check (expired token) is raised so the run stops instead of guessing.
     """
     partial_streaks = {} if partial_streaks is None else partial_streaks
     network_cache = {} if network_cache is None else network_cache
@@ -95,14 +118,17 @@ def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None,
         fused.update(cause=None, signals={"tracker": tracker})
         return fused
 
-    network = _network_signal(truck, network_cache)
+    warnings: list[str] = []
+    network = _network_signal(truck, network_cache, warnings)
     circle = routes[truck["route_id"]][truck.get("circle_index", 0)]
-    result = lv.verify_circle(truck["driver_phone"], circle)
+    result = _phone_check(truck, circle, warnings)
     phone, partial_streaks[truck["truck_id"]] = phone_signal(
         result, partial_streaks.get(truck["truck_id"], 0))
 
     fused.update(cause=diagnose(tracker, phone, network),
                  signals={"tracker": tracker, "driver_phone": phone, "network": network})
+    if warnings:
+        fused["fusion_warnings"] = warnings
     return fused
 
 
