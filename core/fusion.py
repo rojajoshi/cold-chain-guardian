@@ -68,20 +68,25 @@ def diagnose(tracker: str, phone: str, network: str) -> str | None:
 
 # ---------------------------------------------------------------- API calls
 
-def _network_signal(truck: dict) -> str:
+def _network_signal(truck: dict, cache: dict) -> str:
     """Network state at the truck's suburb. Planner-flagged gaps count as planned outages."""
     if truck.get("planned_outage_flagged"):
         return PLANNED_OUTAGE
-    return na.network_state(truck["suburb"], truck["state"], truck["postcode"])
+    key = (truck["suburb"], truck["state"], truck["postcode"])
+    if key not in cache:
+        cache[key] = na.network_state(*key)
+    return cache[key]
 
 
-def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None) -> dict:
+def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None,
+               network_cache: dict | None = None) -> dict:
     """Turn one C1 truck into a C2 object (adds cause + signals).
 
     routes: route_id -> list of circles (from data/routes.json).
     partial_streaks: truck_id -> PARTIAL count, kept between cycles by the caller.
     """
     partial_streaks = {} if partial_streaks is None else partial_streaks
+    network_cache = {} if network_cache is None else network_cache
     tracker = truck.get("tracker_status", ONLINE)
     fused = dict(truck)
 
@@ -90,7 +95,7 @@ def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None) -
         fused.update(cause=None, signals={"tracker": tracker})
         return fused
 
-    network = _network_signal(truck)
+    network = _network_signal(truck, network_cache)
     circle = routes[truck["route_id"]][truck.get("circle_index", 0)]
     result = lv.verify_circle(truck["driver_phone"], circle)
     phone, partial_streaks[truck["truck_id"]] = phone_signal(
@@ -102,8 +107,9 @@ def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None) -
 
 
 def fuse_fleet(trucks: list[dict], routes: dict, partial_streaks: dict | None = None) -> list[dict]:
-    """Fuse every truck."""
-    return [fuse_truck(t, routes, partial_streaks) for t in trucks]
+    """Fuse every truck. One network lookup per suburb per run."""
+    cache: dict = {}
+    return [fuse_truck(t, routes, partial_streaks, cache) for t in trucks]
 
 
 def load_routes(path: Path = DATA / "routes.json") -> dict:

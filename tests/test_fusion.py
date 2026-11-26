@@ -1,7 +1,7 @@
 import pytest
 
 from core import fusion
-from core.fusion import diagnose, fuse_truck, phone_signal
+from core.fusion import diagnose, fuse_fleet, fuse_truck, phone_signal
 
 ROUTES = {"R1": [{"lat": -37.81, "lng": 144.96, "radius_m": 2000}]}
 
@@ -105,3 +105,10 @@ def test_planner_flag_means_expected_gap(fake_apis):
     out = fuse_truck(make_truck(planned_outage_flagged=True), ROUTES)
     assert out["cause"] == "expected_gap"
     assert fake_apis.network_calls == 0
+
+
+def test_network_lookup_cached_per_suburb(fake_apis):
+    trucks = [make_truck(truck_id="A"), make_truck(truck_id="B"),
+              make_truck(truck_id="C", suburb="Footscray", postcode="3011")]
+    fuse_fleet(trucks, ROUTES)
+    assert fake_apis.network_calls == 2
