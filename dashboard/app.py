@@ -50,6 +50,11 @@ CSS = """
         font-weight:700; color:#FFFFFF;}
 .muted {color:#6B7280; font-size:0.82rem;}
 .timer {font-family:ui-monospace,Consolas,monospace; font-weight:700; font-size:1.05rem;}
+.chip {display:inline-block; background:#F1F5F9; color:#334155; border-radius:999px;
+       padding:2px 9px; font-size:0.74rem; margin:2px 4px 2px 0;}
+.chip-bad {background:#FEF2F2; color:#B91C1C;}
+.bar {height:6px; background:#EEF2F7; border-radius:999px; margin:4px 0 6px; overflow:hidden;}
+.bar-fill {height:100%; border-radius:999px;}
 </style>
 """
 
@@ -103,8 +108,45 @@ def kpi(col, icon: str, label: str, value: str, accent: str):
                  f'<div class="kpi-icon">{icon}</div></div></div>', unsafe_allow_html=True)
 
 
+# What each fused signal looks like on a chip: (text, is_bad)
+SIGNAL_TEXT = {
+    ("tracker", "dark"): ("📡 Tracker dark", True),
+    ("tracker", "online"): ("📡 Tracker online", False),
+    ("driver_phone", "on_route"): ("📱 Phone on route", False),
+    ("driver_phone", "off_route"): ("📱 Phone off route", True),
+    ("driver_phone", "unreachable"): ("📱 Phone unreachable", True),
+    ("network", "healthy"): ("📶 Network healthy", False),
+    ("network", "current_outage"): ("📶 Outage now", True),
+    ("network", "planned_outage"): ("📶 Planned outage", False),
+    ("network", "unknown"): ("📶 Network unknown", True),
+}
+RESPONSE_WINDOW_MIN = 120  # same 2 h window the risk model uses for urgency
+
+
+def signal_chips(signals: dict) -> str:
+    """The three signals fusion combined, as small chips (bad ones in red)."""
+    chips = []
+    for key in ("tracker", "driver_phone", "network"):
+        if key not in signals:
+            continue
+        text, bad = SIGNAL_TEXT.get((key, signals[key]), (f"{key}: {signals[key]}", False))
+        chips.append(f'<span class="chip{" chip-bad" if bad else ""}">{text}</span>')
+    return "".join(chips)
+
+
+def time_bar(minutes, colour: str) -> str:
+    """Bar that is full at the 2 h response window or more, empty when time runs out."""
+    if minutes is None or (isinstance(minutes, float) and math.isinf(minutes)):
+        pct, colour = 100, "#CBD5E1"
+    else:
+        pct = max(0, min(100, minutes / RESPONSE_WINDOW_MIN * 100))
+    return (f'<div class="bar"><div class="bar-fill" '
+            f'style="width:{pct:.0f}%; background:{colour}"></div></div>')
+
+
 def incident_card(i: dict):
     label, colour = status_of(i)
+    minutes = i.get("worst_case_minutes_left")
     st.markdown(f"""
 <div class="card" style="border-left:5px solid {colour}">
   <div style="display:flex; justify-content:space-between; align-items:center">
@@ -112,8 +154,10 @@ def incident_card(i: dict):
     <span class="badge" style="background:{colour}">{label}</span>
   </div>
   <div class="muted">{i.get('load', '')} · ${i.get('load_value_aud', 0):,} · {i.get('suburb', '')}</div>
-  <div style="margin-top:6px">Worst case unsafe in
-    <span class="timer" style="color:{colour}">{fmt_minutes(i.get('worst_case_minutes_left'))}</span></div>
+  <div style="margin-top:6px">{signal_chips(i.get('signals', {}))}</div>
+  <div style="margin-top:8px">Worst case unsafe in
+    <span class="timer" style="color:{colour}">{fmt_minutes(minutes)}</span></div>
+  {time_bar(minutes, colour)}
   <div class="muted">Dark {i.get('minutes_since_last_reading', '-')} min · last {i.get('last_temp_c', '-')} °C</div>
   <div style="margin-top:6px">→ {i.get('default_action', '')}</div>
 </div>""", unsafe_allow_html=True)
