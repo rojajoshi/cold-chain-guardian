@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -152,3 +153,63 @@ def test_warnings_soonest_first(na_returns):
     warnings, _ = op.plan([truck(eta_min=60, truck_id="T09"), truck(eta_min=30, truck_id="T03")],
                           NOW, routes=ROUTES)
     assert [w["truck_id"] for w in warnings] == ["T03", "T09"]
+
+
+# ---- demo alignment ----
+
+RECORDED_GW = json.loads((op.DATA / "recorded" / "na_geelong_west_3218.json").read_text())  # 5G 2 Dec, 4G 22 Dec
+
+
+def at(hh, mm, ss=0):
+    return datetime(2026, 11, 27, hh, mm, ss, tzinfo=MELB).isoformat()
+
+
+@pytest.fixture
+def no_live_calls(monkeypatch):
+    def live(*a):
+        raise AssertionError("demo mode must not call Network Availability")
+    monkeypatch.setattr(na, "get_status", live)
+
+
+def test_demo_shifts_first_near_future_window_and_keeps_duration(no_live_calls, caplog):
+    trucks = [truck(truck_id="T03", eta_by_suburb={"Geelong West": at(10, 27, 2)}),
+              truck(truck_id="T09", eta_by_suburb={"Geelong West": at(10, 42)})]
+    with caplog.at_level("WARNING"):
+        warnings, gaps = op.plan(trucks, NOW, demo_align=True, routes=ROUTES)
+    assert "DEMO: shifted planned outage window to sim clock" in caplog.text
+
+    near = RECORDED_GW["near_future"][0]
+    # one window for the suburb, anchored to the earliest ETA (T03) minus 5 min, rounded down
+    start = datetime(2026, 11, 27, 10, 22, tzinfo=MELB)
+    assert {g["truck_id"] for g in gaps} == {"T03", "T09"}
+    for g in gaps:
+        assert datetime.fromisoformat(g["start"]) == start
+        assert datetime.fromisoformat(g["end"]) == start + timedelta(seconds=near["duration"])
+        assert g["duration_min"] == round(near["duration"] / 60)
+        assert (g["technology"], g["root_cause"], g["window"]) == (near["technology"], near["root_cause"], "near_future")
+    t03 = next(w for w in warnings if w["truck_id"] == "T03")
+    assert t03["minutes_until_outage"] == 27
+
+
+def test_demo_leaves_far_future_window_alone():
+    outages = na.planned_outages(RECORDED_GW)
+    shifted = op.align_to_sim_clock(outages, datetime(2026, 11, 27, 10, 27, 2, tzinfo=MELB))
+    far_before = [o for o in outages if o.window == "far_future"]
+    far_after = [o for o in shifted if o.window == "far_future"]
+    assert far_after == far_before
+    (near,) = [o for o in shifted if o.window == "near_future"]
+    assert near.start == datetime(2026, 11, 27, 10, 22, tzinfo=MELB)
+    assert near.duration_s == RECORDED_GW["near_future"][0]["duration"]
+
+
+def test_non_demo_never_shifts(na_returns, caplog):
+    na_returns({"Geelong West": RECORDED_GW})  # windows on 2 and 22 Dec, truck arrives 27 Nov
+    trucks = [truck(eta_by_suburb={"Geelong West": at(10, 27, 2)})]
+    with caplog.at_level("WARNING"):
+        assert op.plan(trucks, NOW, routes=ROUTES) == ([], [])
+    assert "DEMO" not in caplog.text
+
+
+def test_demo_without_recording_is_offline_and_has_no_gaps(no_live_calls, monkeypatch, tmp_path):
+    monkeypatch.setattr(na, "RECORDED_DIR", tmp_path)
+    assert op.plan([truck()], NOW, demo_align=True, routes=ROUTES) == ([], [])

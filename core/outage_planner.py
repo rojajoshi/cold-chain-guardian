@@ -10,7 +10,8 @@ plan(trucks, sim_now) -> (warnings, gaps)
 import json
 import logging
 import math
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from core.risk_model import worst_case_minutes_left
@@ -21,6 +22,7 @@ log = logging.getLogger(__name__)
 DATA = Path(__file__).resolve().parent.parent / "data"
 
 PRECOOL_C = 1.0  # safe time assumes ops pre-cool the load by this much first
+DEMO_LEAD_MIN = 5  # demo: the planned window opens this long before the first truck arrives
 ACTION_PRECOOL = "Pre-cool now + confirm driver has backup contact"
 ACTION_REROUTE = "Pre-cool and suggest a different route or delivery order"
 ACTION_PLAN_AHEAD = "Plan ahead"
@@ -39,6 +41,31 @@ def _planned(suburb: str, state: str, postcode: str) -> list[na.Outage]:
     except Exception as e:  # noqa: BLE001 - planner must keep going for other suburbs
         log.warning("Planned outage lookup failed for %s %s %s: %s", suburb, state, postcode, e)
         return []
+
+
+def _recorded_planned(suburb: str, postcode: str) -> list[na.Outage]:
+    """Demo mode: planned outages from data/recorded/ only, never a live call."""
+    path = na.recorded_path(suburb, postcode)
+    if not path.exists():
+        log.warning("DEMO: no recorded response for %s %s, assuming no planned outages", suburb, postcode)
+        return []
+    return na.planned_outages(json.loads(path.read_text()))
+
+
+def align_to_sim_clock(outages: list[na.Outage], first_eta: datetime) -> list[na.Outage]:
+    """Demo only: move the first near_future window so it opens DEMO_LEAD_MIN before
+    first_eta (rounded down to the minute, to line up with the sim's ticks).
+    Duration, technology and root cause stay as recorded. Other windows are untouched.
+    """
+    near = [o for o in outages if o.window == "near_future"]
+    if not near:
+        return outages
+    first = min(near, key=lambda o: o.start)
+    start = (first_eta - timedelta(minutes=DEMO_LEAD_MIN)).replace(second=0, microsecond=0)
+    moved = replace(first, start=start, end=start + timedelta(seconds=first.duration_s))
+    log.warning("DEMO: shifted planned outage window to sim clock (%s %s: %s -> %s)",
+                first.suburb or "", first.postcode, f"{first.start:%d %b %H:%M}", f"{start:%d %b %H:%M}")
+    return sorted([moved if o is first else o for o in outages], key=lambda o: o.start)
 
 
 def _gap(truck: dict, outage: na.Outage, eta: datetime) -> dict:
@@ -119,18 +146,30 @@ def plan(trucks: list[dict], sim_now: datetime, demo_align: bool = False,
     """(warnings, gaps) for the fleet at sim_now (timezone-aware).
 
     One Network Availability lookup per suburb per run.
+    demo_align: sandbox windows sit on real dates and change on every call, so
+    demo runs read data/recorded/ instead (fully offline) and move each suburb's
+    first near_future window onto the sim clock, anchored to the earliest truck
+    ETA there. Normal runs never shift anything.
     """
     if sim_now.tzinfo is None:
         raise ValueError("sim_now must be timezone-aware")
     routes = load_routes() if routes is None else routes
 
     outages: dict = {}
+    first_eta: dict = {}
     for t in trucks:
         circles = routes.get(t.get("route_id"), {})
-        for suburb in t.get("eta_by_suburb") or {}:
-            if suburb not in outages and suburb in circles:
+        for suburb, eta_s in (t.get("eta_by_suburb") or {}).items():
+            if suburb not in circles:
+                continue
+            eta = datetime.fromisoformat(eta_s)
+            first_eta[suburb] = min(eta, first_eta.get(suburb, eta))
+            if suburb not in outages:
                 c = circles[suburb]
-                outages[suburb] = _planned(suburb, c["state"], c["postcode"])
+                outages[suburb] = (_recorded_planned(suburb, c["postcode"]) if demo_align
+                                   else _planned(suburb, c["state"], c["postcode"]))
+    if demo_align:
+        outages = {s: align_to_sim_clock(o, first_eta[s]) for s, o in outages.items()}
 
     warnings, gaps = [], []
     for t in trucks:
