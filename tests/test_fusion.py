@@ -5,6 +5,7 @@ import pytest
 
 from core import fusion
 from core.fusion import diagnose, fuse_fleet, fuse_truck, phone_signal
+from core.risk_model import RISK_TABLE
 from telstra.client import TelstraError
 
 ROUTES = {"R1": [{"lat": -37.81, "lng": 144.96, "radius_m": 2000}]}
@@ -62,6 +63,13 @@ def test_decision_table(phone, network, cause):
 
 def test_online_tracker_has_no_cause():
     assert diagnose("online", "unreachable", "healthy") is None
+
+
+def test_every_cause_is_known_to_risk_model():
+    causes = {diagnose("dark", p, n)
+              for p in ("on_route", "off_route", "unreachable")
+              for n in ("healthy", "current_outage", "planned_outage")}
+    assert causes <= set(RISK_TABLE)
 
 
 # ---- PARTIAL handling
