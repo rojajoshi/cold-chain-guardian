@@ -1,0 +1,81 @@
+"""End-to-end demo loop, fully offline: Telstra and the LLM are mocked, outputs go to tmp."""
+import json
+
+import pytest
+
+from agent import decision_log, detective, tools
+from scripts import run_demo
+from telstra import location_verification as lv
+from telstra import network_availability as na
+
+# What the sandbox answers in the scenario (see data/scenario.json)
+PHONES = {"+61400002001": lv.OFF_ROUTE, "+61400004224": lv.UNREACHABLE}
+OUTAGES = {"Footscray": na.CURRENT_OUTAGE}
+EXPECTED = {"T04": "tracker_fault", "T05": "no_coverage", "T07": "off_route",
+            "T09": "suspicious", "T03": "expected_gap"}
+
+
+@pytest.fixture
+def demo(tmp_path, monkeypatch):
+    monkeypatch.setattr(na, "network_state", lambda suburb, *a, **k: OUTAGES.get(suburb, na.HEALTHY))
+    monkeypatch.setattr(lv, "verify_circle", lambda phone, circle: PHONES.get(phone, lv.ON_ROUTE))
+
+    def no_live(*a, **k):
+        raise AssertionError("no live Network Availability call in demo planning")
+    monkeypatch.setattr(na, "get_status", no_live)
+
+    def no_llm(*a, **k):
+        raise AssertionError("--no-llm must never call the LLM")
+    monkeypatch.setattr(detective, "_generate", no_llm)
+    monkeypatch.setattr(tools, "DATA", tmp_path)
+    return run_demo.Demo(data=tmp_path, use_llm=False)
+
+
+def test_whole_scenario_runs_offline(demo, tmp_path):
+    ticks = [demo.tick() for _ in range(25)]
+    last = ticks[-1]
+    assert {i["truck_id"]: i["cause"] for i in last["incidents"]} == EXPECTED
+
+    doc = json.loads((tmp_path / "incidents.json").read_text())
+    assert set(doc) == {"generated_at", "incidents", "planned_outage_warnings", "dollars_saved_aud"}
+    assert [i["rank"] for i in doc["incidents"]] == [1, 2, 3, 4, 5]
+    assert doc["dollars_saved_aud"] == 30000  # T03 pre-cooled; nothing approved yet
+
+    for name in ("fleet_state.json", "fused_state.json", "expected_gaps.json"):
+        assert (tmp_path / name).exists()
+    log = decision_log.read()
+    assert log and all(e["explanation"].startswith("Offline mode") for e in log)
+    assert all(r["mode"] == "offline" for t in ticks for r in t["investigations"])
+
+
+def test_warnings_count_down_then_drop_when_the_truck_enters_the_outage(demo):
+    ticks = [demo.tick() for _ in range(25)]
+    t03 = [next((w["minutes_until_outage"] for w in t["warnings"] if w["truck_id"] == "T03"), None)
+           for t in ticks]
+    seen = [m for m in t03 if m is not None]
+    assert seen == sorted(seen, reverse=True) and seen[0] > seen[-1]
+    assert t03[-1] is None  # inside the outage: an expected_gap incident now, not a warning
+    assert all(w["action"] for t in ticks for w in t["warnings"])
+
+
+def test_top3_kept_investigations_are_not_relogged(demo):
+    for _ in range(19):
+        demo.tick()
+    n = len(decision_log.read())
+    demo.tick()
+    demo.tick()  # minutes 20-21: same top 3, causes and time bands
+    assert len(decision_log.read()) == n
+
+
+def test_savings_follow_the_precool_not_the_warning(demo):
+    saved = [demo.tick()["dollars_saved"] for _ in range(25)]
+    assert saved[:4] == [0] * 4  # warned, not pre-cooled yet
+    assert set(saved[4:]) == {30000}  # T03 pre-cooled at minute 5; dark warned trucks never count
+
+
+def test_format_tick_mentions_simulated_savings(demo):
+    s = None
+    for _ in range(16):
+        s = demo.tick()
+    text = run_demo.format_tick(s)
+    assert "(simulated)" in text and "top: #1" in text
