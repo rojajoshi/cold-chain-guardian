@@ -9,6 +9,7 @@ __pycache__/
 venv/
 
 # Generated engine output
+data/fleet_state.json
 data/fused_state.json
 data/incidents.json
 data/decision_log.jsonl

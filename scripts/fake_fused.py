@@ -14,12 +14,13 @@ DATA = Path(__file__).resolve().parent.parent / "data"
 
 # Per-truck state that trucks.json doesn't hold: position, temps and the C2 cause + signals.
 FAKE_STATE = {
-    "T03": {  # pre-cooled, now inside the planned Geelong West outage
+    "T03": {  # pre-cooled, now inside the planned Geelong West outage; phone can't be reached either
         "circle_index": 3, "lat": -38.145, "lng": 144.34,
         "suburb": "Geelong West", "state": "VIC", "postcode": "3218",
+        "driver_phone": "+61400004224",  # unreachable test number, as the simulator swaps it
         "last_temp_c": 3.0, "minutes_since_last_reading": 5, "t_out_c": 18, "k": 0.002,
         "cause": "expected_gap",
-        "signals": {"tracker": "dark", "driver_phone": "on_route", "network": "planned_outage"},
+        "signals": {"tracker": "dark", "driver_phone": "unreachable", "network": "planned_outage"},
     },
     "T04": {
         "circle_index": 0, "lat": -37.8136, "lng": 144.9631,
