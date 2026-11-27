@@ -10,7 +10,7 @@ import math
 from datetime import datetime
 from pathlib import Path
 
-import pandas as pd
+import pydeck as pdk
 import streamlit as st
 
 DATA = Path(__file__).resolve().parent.parent / "data"
@@ -163,6 +163,49 @@ def incident_card(i: dict):
 </div>""", unsafe_allow_html=True)
 
 
+def rgb(hex_colour: str, alpha: int = 255) -> list[int]:
+    h = hex_colour.lstrip("#")
+    return [int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), alpha]
+
+
+@st.cache_data
+def routes_and_depots() -> tuple[list[dict], list[dict]]:
+    """Route lines (lng/lat paths) and depots, read once."""
+    routes = [{"name": r["name"], "path": [[c["lng"], c["lat"]] for c in r["circles"]]}
+              for r in json.loads((DATA / "routes.json").read_text())]
+    depots = json.loads((DATA / "depots.json").read_text())
+    return routes, depots
+
+
+def fleet_map(incidents: list[dict]):
+    """Routes as lines, depots as grey squares-ish dots, trucks as glowing status dots."""
+    routes, depots = routes_and_depots()
+    trucks = [{"truck_id": i["truck_id"], "lng": i["lng"], "lat": i["lat"],
+               "status": status_of(i)[0].title(), "load": i.get("load", ""),
+               "value": f"${i.get('load_value_aud', 0):,}",
+               "left": fmt_minutes(i.get("worst_case_minutes_left")),
+               "fill": rgb(status_of(i)[1]), "glow": rgb(status_of(i)[1], 70)}
+              for i in incidents if i.get("lat") is not None and i.get("lng") is not None]
+    layers = [
+        pdk.Layer("PathLayer", routes, get_path="path", get_color=rgb(PRECOOL_BLUE, 120),
+                  width_min_pixels=3, rounded=True),
+        pdk.Layer("ScatterplotLayer", depots, get_position=["lng", "lat"],
+                  get_fill_color=[100, 116, 139, 220], get_radius=700, radius_min_pixels=5),
+        pdk.Layer("ScatterplotLayer", trucks, get_position=["lng", "lat"],
+                  get_fill_color="glow", get_radius=4000, radius_min_pixels=14),
+        pdk.Layer("ScatterplotLayer", trucks, get_position=["lng", "lat"], pickable=True,
+                  get_fill_color="fill", get_line_color=[255, 255, 255], stroked=True,
+                  line_width_min_pixels=2, get_radius=1400, radius_min_pixels=7),
+    ]
+    view = pdk.ViewState(latitude=-37.97, longitude=144.62, zoom=8.6)
+    tooltip = {"html": "<b>{truck_id}</b> · {status}<br/>{load} · {value}<br/>Unsafe in {left}",
+               "style": {"backgroundColor": "#1F2937", "color": "white", "fontSize": "12px"}}
+    st.pydeck_chart(pdk.Deck(layers=layers, initial_view_state=view, tooltip=tooltip,
+                             map_style=None), use_container_width=True, height=470)
+    st.markdown('<span class="muted">— route &nbsp; ● depot &nbsp; ◉ dark truck (colour = status). '
+                'Hover a truck for details.</span>', unsafe_allow_html=True)
+
+
 @st.fragment(run_every=REFRESH_SECONDS)
 def dashboard():
     """Re-runs every REFRESH_SECONDS, so the page follows the simulator by itself."""
@@ -188,13 +231,7 @@ def dashboard():
     left, right = st.columns([3, 2])
     with left:
         st.markdown("#### Fleet map")
-        points = [{"lat": i["lat"], "lng": i["lng"], "color": status_of(i)[1]}
-                  for i in incidents if i.get("lat") is not None and i.get("lng") is not None]
-        if points:
-            st.map(pd.DataFrame(points), latitude="lat", longitude="lng",
-                   color="color", size=1500, zoom=8, use_container_width=True)
-        else:
-            st.info("No truck positions in this data.")
+        fleet_map(incidents)
     with right:
         st.markdown("#### Ranked incidents")
         if not incidents:
