@@ -1,0 +1,35 @@
+{
+  "correlation-id": "123061e9-72f1-4aa1-a818-374a50652726",
+  "status": 200,
+  "timestamp": 1795766493044,
+  "past": [],
+  "near_future": [
+    {
+      "state": "VIC",
+      "suburb": "geelong west",
+      "postcode": "3218",
+      "start_timestamp": "2026-12-02 05:57:38 Australia/Melbourne",
+      "end_timestamp": "2026-12-02 08:11:31 Australia/Melbourne",
+      "root_cause": "Planned Maintenance",
+      "duration": 8033,
+      "description": "Planned Maintenance. Customers may experience difficulties making and receiving calls or using data via their mobile service.",
+      "is_planned": true,
+      "technology": "5G"
+    }
+  ],
+  "far_future": [
+    {
+      "state": "VIC",
+      "suburb": "geelong west",
+      "postcode": "3218",
+      "start_timestamp": "2026-12-22 13:01:56 Australia/Melbourne",
+      "end_timestamp": "2026-12-22 18:35:20 Australia/Melbourne",
+      "root_cause": "Planned Maintenance",
+      "duration": 20004,
+      "description": "Planned Maintenance. Customers may experience difficulties making and receiving calls or using data via their mobile service.",
+      "is_planned": true,
+      "technology": "4G"
+    }
+  ],
+  "current": []
+}

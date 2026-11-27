@@ -1,0 +1,22 @@
+{
+  "correlation-id": "ba905990-2177-4aa8-8ee4-fb3298761ecb",
+  "status": 200,
+  "timestamp": 1795766492817,
+  "past": [],
+  "near_future": [],
+  "far_future": [],
+  "current": [
+    {
+      "state": "VIC",
+      "suburb": "footscray",
+      "postcode": "3011",
+      "start_timestamp": "2026-11-27 17:11:44 Australia/Melbourne",
+      "end_timestamp": "2026-11-27 21:42:45 Australia/Melbourne",
+      "root_cause": "Telstra Network (Hardware/Software/Config)",
+      "duration": 16261,
+      "description": "Customers may experience difficulties making and receiving calls or using data via their mobile service",
+      "is_planned": true,
+      "technology": "5G"
+    }
+  ]
+}
