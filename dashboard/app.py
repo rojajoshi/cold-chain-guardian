@@ -3,7 +3,7 @@
 Run: python -m streamlit run dashboard/app.py
 Reads data/incidents.json (written by `python -m core.ranker`).
 If that file doesn't exist yet it shows data/sample_incidents.json with a warning.
-A toggle switches between the dark and light colour sets below.
+Opens in light mode; the Dark mode switch (top right) changes the colour set.
 """
 import json
 import math
@@ -17,16 +17,11 @@ DATA = Path(__file__).resolve().parent.parent / "data"
 
 # Per status: label and icon. Tier 0 (already unsafe) overrides the cause.
 STATUS = {
-    "unsafe":          ("Already unsafe",  "🔥"),
-    "suspicious":      ("Suspicious",      "🕵️"),
-    "off_route":       ("Off route",       "🧭"),
-    "tracker_fault":   ("Tracker fault",   "📡"),
-    "patchy_coverage": ("Patchy coverage", "📶"),
-    "no_coverage":     ("No coverage",     "📶"),
-    "expected_gap":    ("Expected gap",    "❄️"),
+    "unsafe": "Already unsafe", "suspicious": "Suspicious", "off_route": "Off route",
+    "tracker_fault": "Tracker fault", "patchy_coverage": "Patchy coverage",
+    "no_coverage": "No coverage", "expected_gap": "Expected gap",
 }
-OTHER = ("Unknown", "❔")
-LOAD_ICON = {"vaccines": "💉", "insulin": "💊", "seafood": "🐟", "dairy": "🥛", "produce": "🥬"}
+OTHER = "Unknown"
 
 # Colour sets. Each pair is (soft background, strong text colour).
 THEMES = {
@@ -56,23 +51,29 @@ THEMES = {
     },
 }
 TEAL_CAUSES = {"patchy_coverage", "no_coverage", "expected_gap"}
-T = THEMES["dark"]  # the active colour set, chosen in main()
+T = THEMES["light"]  # the active colour set, chosen in main()
 
 
 def css(t: dict) -> str:
     return f"""
 <style>
+@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap');
+.stApp, .stApp p, .stApp div, .stApp label, .stApp input, .stApp button p {{
+    font-family:'Fredoka', 'Segoe UI', sans-serif;}}
 .stApp {{background-color:{t['page']}; color:{t['text']};}}
 [data-testid="stHeader"] {{background:transparent;}}
 [data-testid="stMarkdownContainer"], [data-testid="stWidgetLabel"] p {{color:{t['text']};}}
 [data-testid="stTextInput"] input {{background:{t['card']}; color:{t['text']}; border-color:{t['border']};}}
+[data-testid="stBaseButton-secondary"] {{background:{t['card']}; color:{t['text']};
+    border:1px solid {t['border']}; border-radius:12px;}}
+[data-testid="stBaseButton-secondary"]:hover {{border-color:#F59E5B; color:#F59E5B;}}
 .block-container {{padding-top: 2.4rem; max-width: 1400px;}}
 .card {{background:{t['card']}; border:1px solid {t['border']}; border-radius:22px; padding:18px 20px;
        margin-bottom:14px; box-shadow:0 8px 24px {t['shadow']};}}
 .section {{display:flex; justify-content:space-between; align-items:baseline; margin:4px 2px 10px;}}
-.section b {{font-size:1.15rem;}}
+.section b {{font-size:1.2rem; font-weight:600;}}
 .section span {{color:{t['muted']}; font-size:0.8rem;}}
-.hello {{font-size:2.1rem; font-weight:700; line-height:1.15;}}
+.hello {{font-size:2.3rem; font-weight:600; line-height:1.1;}}
 .sub {{color:{t['muted']}; font-size:0.9rem; margin-top:4px;}}
 .stat {{border-radius:18px; padding:14px 16px; margin-bottom:12px;}}
 .stat .n {{font-size:1.6rem; font-weight:700;}}
@@ -104,17 +105,13 @@ def load_incidents() -> tuple[dict, bool]:
     return json.loads((DATA / "sample_incidents.json").read_text()), True
 
 
-def status_of(incident: dict) -> tuple[str, str, str, str]:
-    """(label, background, text colour, icon) in the active colour set."""
+def status_of(incident: dict) -> tuple[str, str, str]:
+    """(label, background, text colour) in the active colour set."""
     key = "unsafe" if incident.get("tier") == 0 else incident.get("cause", "")
-    label, icon = STATUS.get(key, OTHER)
+    label = STATUS.get(key, OTHER)
     colour_key = "teal" if key in TEAL_CAUSES else key if key in T["status"] else "other"
     bg, fg = T["status"][colour_key]
-    return label, bg, fg, icon
-
-
-def load_icon(load: str) -> str:
-    return LOAD_ICON.get(str(load).lower(), "📦")
+    return label, bg, fg
 
 
 def fmt_minutes(minutes) -> str:
@@ -152,26 +149,34 @@ def html(block: str):
 
 # ---------------------------------------------------------------- columns
 
-def greeting(data: dict, incidents: list[dict]):
+def header(data: dict, incidents: list[dict]):
+    """Title and sim time on the left; a small refresh button and the dark mode switch on the right."""
     now = sim_time(data, incidents)
     when = now.strftime("%A %d %b, %I:%M %p") if now else ""
-    html(f'<div class="hello">Cold-Chain<br>Guardian 🧊</div><div class="sub">{when} (sim time)</div>')
+    title, controls = st.columns([5, 1.3], vertical_alignment="center")
+    title.markdown(f'<div class="hello">Cold-Chain Guardian</div><div class="sub">{when} (sim time)</div>',
+                   unsafe_allow_html=True)
+    with controls:
+        refresh, mode = st.columns([1, 2.4], vertical_alignment="center")
+        refresh.button(":material/refresh:", help="Refresh")
+        mode.toggle("Dark mode", value=False, key="dark_mode")
     st.write("")
-    st.button("↻  Refresh", type="primary", use_container_width=True)
-    st.toggle("🌙 Dark mode", value=True, key="dark_mode")
 
+
+def stats(data: dict, incidents: list[dict]):
     value = sum(i.get("load_value_aud", 0) for i in incidents)
     urgent = sum(1 for i in incidents if (i.get("worst_case_minutes_left") or 1e9) <= 60)
-    stats = [
-        ("🚚", str(len(incidents)), "trucks dark"),
-        ("⏱️", str(urgent), "under 1 hour"),
-        ("💰", f"${value / 1000:,.0f}k", "value at risk"),
-        ("🛡️", f"${data.get('dollars_saved_aud', 0) / 1000:,.0f}k", "loads protected"),
+    tiles = [
+        (str(len(incidents)), "trucks dark"),
+        (str(urgent), "under 1 hour"),
+        (f"${value / 1000:,.0f}k", "value at risk"),
+        (f"${data.get('dollars_saved_aud', 0) / 1000:,.0f}k", "loads protected"),
     ]
+    section("At a glance")
     a, b = st.columns(2)
-    for n, ((icon, num, label), (bg, fg)) in enumerate(zip(stats, T["stats"])):
+    for n, ((num, label), (bg, fg)) in enumerate(zip(tiles, T["stats"])):
         (a if n % 2 == 0 else b).markdown(
-            f'<div class="stat" style="background:{bg}; color:{fg}"><div>{icon}</div>'
+            f'<div class="stat" style="background:{bg}; color:{fg}">'
             f'<div class="n">{num}</div><div class="l">{label}</div></div>', unsafe_allow_html=True)
 
 
@@ -180,20 +185,17 @@ def top_priority(incidents: list[dict]):
     if not incidents:
         bg, fg = T["clear"]
         html(f'<div class="hero" style="background:{bg}; color:{fg}">'
-             '<div class="big">All clear ✨</div><div class="label">No trucks are dark.</div></div>')
+             '<div class="big">All clear</div><div class="label">No trucks are dark.</div></div>')
         return
     i = incidents[0]
-    label, bg, fg, icon = status_of(i)
+    label, bg, fg = status_of(i)
     html(f"""
 <div class="hero" style="background:{bg}; color:{fg}">
-  <div style="display:flex; justify-content:space-between; align-items:flex-start">
-    <div class="icon" style="background:{T['inset']}">{load_icon(i.get('load'))}</div>
-    <div style="text-align:right"><div class="big">{fmt_minutes(i.get('worst_case_minutes_left'))}</div>
-         <div class="label">worst case until unsafe</div></div>
-  </div>
-  <div style="margin-top:18px; font-size:1.4rem; font-weight:700">{i['truck_id']} · {label} {icon}</div>
+  <div class="big">{fmt_minutes(i.get('worst_case_minutes_left'))}</div>
+  <div class="label">worst case until unsafe</div>
+  <div style="margin-top:16px; font-size:1.4rem; font-weight:700">{i['truck_id']} · {label}</div>
   <div style="margin-top:4px">{i.get('load', '')} · ${i.get('load_value_aud', 0):,} · {i.get('suburb', '')}</div>
-  <div class="inset" style="margin-top:14px">👉 {i.get('default_action', '')}</div>
+  <div class="inset" style="margin-top:14px">{i.get('default_action', '')}</div>
 </div>""")
 
 
@@ -204,18 +206,18 @@ def action_list(incidents: list[dict]):
         return
     rows = []
     for i in incidents:
-        label, bg, fg, icon = status_of(i)
+        label, bg, fg = status_of(i)
         rows.append(f"""
 <div class="row">
-  <div class="icon" style="background:{bg}">{icon}</div>
+  <div style="width:5px; align-self:stretch; border-radius:4px; background:{fg}"></div>
   <div class="main">
     <div class="title">#{i.get('rank', '-')} {i['truck_id']} · {i.get('default_action', '')}</div>
-    <div class="meta">{load_icon(i.get('load'))} {i.get('load', '')} · ${i.get('load_value_aud', 0):,}
-      · 📍 {i.get('suburb', '')} · dark {i.get('minutes_since_last_reading', '-')} min</div>
+    <div class="meta">{i.get('load', '')} · ${i.get('load_value_aud', 0):,}
+      · {i.get('suburb', '')} · dark {i.get('minutes_since_last_reading', '-')} min</div>
   </div>
   <div style="text-align:right">
     <span class="tag" style="background:{bg}; color:{fg}">{label}</span>
-    <div class="time" style="color:{fg}; margin-top:4px">⏱ {fmt_minutes(i.get('worst_case_minutes_left'))}</div>
+    <div class="time" style="color:{fg}; margin-top:4px">{fmt_minutes(i.get('worst_case_minutes_left'))}</div>
   </div>
 </div>""")
     html(f'<div class="card">{"".join(rows)}</div>')
@@ -240,17 +242,15 @@ def precool(warnings: list[dict]):
     bg, fg = T["precool"]
     if not warnings:
         html(f'<div class="hero" style="background:{bg}; color:{fg}">'
-             '<div style="font-size:1.6rem">❄️</div>'
-             '<div style="font-weight:700; margin-top:6px">No planned outages ahead</div>'
+             '<div style="font-weight:700">No planned outages ahead</div>'
              '<div class="label">Trucks heading into one will show up here.</div></div>')
     for w in warnings:
         html(f"""
 <div class="hero" style="background:{bg}; color:{fg}">
-  <div style="font-size:1.6rem">❄️</div>
-  <div style="font-weight:700; margin-top:6px">{w.get('truck_id', '')} → {w.get('suburb', '')}
+  <div style="font-weight:700">{w.get('truck_id', '')} reaches {w.get('suburb', '')}
     in {fmt_minutes(w.get('minutes_until_outage'))}</div>
   <div class="label">Out of contact ~{fmt_minutes(w.get('outage_minutes'))}</div>
-  <div class="inset" style="margin-top:12px">👉 {w.get('action', '')}</div>
+  <div class="inset" style="margin-top:12px">{w.get('action', '')}</div>
 </div>""")
 
 
@@ -260,15 +260,14 @@ def agent_panel():
     To wire it in: replace the disabled input with st.chat_input(...) and send
     the question plus data/incidents.json to the agent in agent/detective.py.
     """
-    section("Network Detective 🤖", "AI agent · coming soon")
+    section("Network Detective", "AI agent · coming soon")
     examples = ["Why is T03 offline?", "Which trucks hit a planned outage today?",
                 "What if T07 stays dark another hour?"]
     chips = "".join(f'<span class="tag" style="background:{T["inset"]}; color:{T["chip_text"]}; '
-                    f'border:1px solid {T["border"]}; margin:0 6px 6px 0">💬 {q}</span>' for q in examples)
+                    f'border:1px solid {T["border"]}; margin:0 6px 6px 0">{q}</span>' for q in examples)
     html(f"""
 <div class="card">
   <div class="row" style="border-bottom:none; padding-top:0">
-    <div class="icon" style="background:{T['agent']}">🤖</div>
     <div class="main"><div class="title">Ask about any truck</div>
       <div class="meta">The agent explains each decision in plain English and answers
       questions about the fleet.</div></div>
@@ -281,9 +280,10 @@ def agent_panel():
 
 def main():
     global T
-    st.set_page_config(page_title="Cold-Chain Guardian", page_icon="🧊", layout="wide")
-    # The toggle (in the left column) stores its value here; read it before drawing anything.
-    T = THEMES["dark" if st.session_state.get("dark_mode", True) else "light"]
+    st.set_page_config(page_title="Cold-Chain Guardian", layout="wide")
+    # The Dark mode switch (top right) stores its value here; read it before drawing anything.
+    # The page opens in light mode.
+    T = THEMES["dark" if st.session_state.get("dark_mode", False) else "light"]
     html(css(T))
 
     data, is_sample = load_incidents()
@@ -292,9 +292,10 @@ def main():
     if is_sample:
         st.warning("Showing SAMPLE data: run `python -m core.ranker` to write data/incidents.json.")
 
+    header(data, incidents)
     left, middle, right = st.columns([1.05, 1.25, 1.7], gap="large")
     with left:
-        greeting(data, incidents)
+        stats(data, incidents)
     with middle:
         top_priority(incidents)
         precool(warnings)
