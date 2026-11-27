@@ -3,6 +3,7 @@ fastapi
 uvicorn
 requests
 python-dotenv
+tzdata  # time zones on Windows
 
 # Data & model
 pandas
