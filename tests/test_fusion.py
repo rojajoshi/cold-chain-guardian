@@ -147,3 +147,24 @@ def test_sim_time_is_passed_to_network_check(fake_apis):
     sim_now = datetime(2026, 12, 2, 11, 0, tzinfo=ZoneInfo("Australia/Melbourne"))
     fuse_truck(make_truck(), ROUTES, now=sim_now)
     assert fake_apis.sim_now == sim_now
+
+
+# ---- main(): no silent fallback to fake data
+
+def test_missing_fleet_state_stops_without_demo(monkeypatch, tmp_path):
+    monkeypatch.setattr(fusion, "DATA", tmp_path)
+    with pytest.raises(SystemExit, match="run the simulator first"):
+        fusion.load_trucks(demo=False)
+
+
+def test_demo_flag_uses_fake_fleet_and_says_so(capsys):
+    trucks = fusion.load_trucks(demo=True)
+    assert {t["truck_id"] for t in trucks} >= {"T03", "T09"}
+    assert all("cause" not in t for t in trucks)
+    assert "DEMO MODE" in capsys.readouterr().err
+
+
+def test_fleet_state_is_used_when_present(monkeypatch, tmp_path):
+    (tmp_path / "fleet_state.json").write_text('[{"truck_id": "S1"}]')
+    monkeypatch.setattr(fusion, "DATA", tmp_path)
+    assert fusion.load_trucks() == [{"truck_id": "S1"}]

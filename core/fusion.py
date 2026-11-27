@@ -7,10 +7,14 @@ Causes (see the Decision Logic table in README.md):
   tracker_fault, patchy_coverage, off_route, suspicious, no_coverage, expected_gap
 Online trucks get cause None and are skipped by the ranker.
 
-Run: python -m core.fusion   (calls the Telstra sandbox, writes data/fused_state.json)
+Run: python -m core.fusion          reads data/fleet_state.json (from the simulator)
+     python -m core.fusion --demo   uses the fake fleet in scripts/fake_fused.py instead
+Both call the Telstra sandbox and write data/fused_state.json.
 """
+import argparse
 import json
 import os
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -165,12 +169,13 @@ def write_fused(fused: list[dict], path: Path = DATA / "fused_state.json") -> No
 
 
 def _demo_trucks() -> list[dict]:
-    """C1 trucks for a manual run until the simulator writes real state.
+    """C1 trucks for --demo runs, built from the fake fleet in scripts/fake_fused.py.
 
-    Reuses Roja's fake fleet, strips the made-up cause/signals so fusion has to
-    work them out from the real sandbox. T03 is planner-flagged (pre-cooled).
+    Strips its made-up cause/signals so fusion has to work them out from the
+    real sandbox. T03 is planner-flagged (pre-cooled). Only imported with
+    --demo, so normal runs never depend on the fake-data helper.
     """
-    from scripts.fake_fused import build_fused
+    from scripts.fake_fused import build_fused  # noqa: PLC0415 (demo only)
 
     trucks = []
     for t in build_fused():
@@ -181,9 +186,26 @@ def _demo_trucks() -> list[dict]:
     return trucks
 
 
-def main():
+def load_trucks(demo: bool = False) -> list[dict]:
+    """Simulator state, or the fake fleet with --demo. Never falls back silently."""
+    if demo:
+        print("DEMO MODE: using the fake fleet from scripts/fake_fused.py, not the simulator",
+              file=sys.stderr)
+        return _demo_trucks()
     fleet_file = DATA / "fleet_state.json"
-    trucks = json.loads(fleet_file.read_text()) if fleet_file.exists() else _demo_trucks()
+    if not fleet_file.exists():
+        raise SystemExit(f"No {fleet_file} yet: run the simulator first "
+                         "(python -m simulator.fleet_sim), or use --demo for the fake fleet.")
+    return json.loads(fleet_file.read_text())
+
+
+def main(argv: list[str] | None = None):
+    p = argparse.ArgumentParser(description="Fuse tracker + driver phone + network into causes")
+    p.add_argument("--demo", action="store_true",
+                   help="use the fake fleet from scripts/fake_fused.py instead of data/fleet_state.json")
+    args = p.parse_args(argv)
+
+    trucks = load_trucks(args.demo)
     fused = fuse_fleet(trucks, load_routes())
     write_fused(fused)
     for t in fused:
