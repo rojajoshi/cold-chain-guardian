@@ -54,6 +54,7 @@ CSS = """
 .hero .big {font-size:2.6rem; font-weight:800; line-height:1;}
 .hero .label {font-size:0.8rem; opacity:0.75;}
 .muted {color:#8B929C; font-size:0.85rem;}
+[data-testid="stDeckGlJsonChart"] {border-radius:22px; overflow:hidden; border:1px solid #262A31;}
 </style>
 """
 
