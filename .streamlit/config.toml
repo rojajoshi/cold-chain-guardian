@@ -1,10 +1,11 @@
-# Dark, friendly theme: near-black page, dark rounded cards, soft orange accent.
+# Opens light (warm white page, soft orange accent); the dashboard's Dark mode switch
+# swaps to its dark colour set.
 [theme]
-base = "dark"
+base = "light"
 primaryColor = "#F59E5B"
-backgroundColor = "#0F1115"
-secondaryBackgroundColor = "#1A1D23"
-textColor = "#E8EAED"
+backgroundColor = "#F7F5F2"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#1F2328"
 font = "sans serif"
 
 [client]
