@@ -1,10 +1,10 @@
-# Clean light theme: soft grey page, white cards, one blue accent.
+# Dark, friendly theme: near-black page, dark rounded cards, soft orange accent.
 [theme]
-base = "light"
-primaryColor = "#3B6FE0"
-backgroundColor = "#F4F6FB"
-secondaryBackgroundColor = "#FFFFFF"
-textColor = "#1F2937"
+base = "dark"
+primaryColor = "#F59E5B"
+backgroundColor = "#0F1115"
+secondaryBackgroundColor = "#1A1D23"
+textColor = "#E8EAED"
 font = "sans serif"
 
 [client]
