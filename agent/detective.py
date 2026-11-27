@@ -53,10 +53,11 @@ Verification) and the network at the truck's suburb (Telstra Network Availabilit
 Rules:
 - Use the tools to get facts. Only use numbers that appear in tool results, quoted exactly
   as given (minutes stay minutes, dollars as given). Never estimate or invent a number.
-- In an investigation's explanation and action, don't quote the time left or the $ at risk
-  (worst_case_minutes_left, spoilage_risk_aud, security_risk_aud, score): the dashboard
-  shows them as a live countdown. If urgency matters, use a band: "more than 60 minutes",
-  "under 60 minutes" or "under 30 minutes".
+- In an investigation's explanation and action, don't quote the time left, the $ at risk
+  or how long the tracker has been dark (worst_case_minutes_left, spoilage_risk_aud,
+  security_risk_aud, score, minutes_since_last_reading): the dashboard shows them live and
+  a quoted number goes stale. Say "the tracker has gone dark", not for how long. If urgency
+  matters, use a band: "more than 60 minutes", "under 60 minutes" or "under 30 minutes".
 - If a tool returns an error, say that check was unavailable; don't guess its result.
 - Actions are recommendations for a human operator to approve, never done automatically.
 - Be brief and plain: no jargon, no markdown headings."""

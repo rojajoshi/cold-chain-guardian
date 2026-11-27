@@ -174,8 +174,8 @@ def test_live_gemini_investigates_t07():
 
 def test_system_prompt_keeps_countdown_numbers_out_of_explanations():
     p = d.SYSTEM_PROMPT
-    assert "don't quote the time left or the $ at risk" in p
-    assert all(f in p for f in ("worst_case_minutes_left", "spoilage_risk_aud", "security_risk_aud"))
+    assert "don't quote the time left, the $ at risk" in p
+    assert all(f in p for f in d.LIVE_FIELDS if f != "rank")  # every live number, incl. dark minutes
     assert "under 30 minutes" in p and "under 60 minutes" in p
 
 
