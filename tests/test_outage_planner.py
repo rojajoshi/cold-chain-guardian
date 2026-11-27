@@ -268,3 +268,19 @@ def test_no_gaps_file_means_nothing_flagged(tmp_path):
 def test_apply_needs_timezone(gaps_file):
     with pytest.raises(ValueError):
         op.apply_expected_gaps([], datetime(2026, 11, 27, 10, 25), gaps_file)
+
+
+# ---- CLI ----
+
+def test_cli_demo_align_writes_gaps_and_prints_warning(no_live_calls, tmp_path, capsys):
+    fleet = tmp_path / "fleet_state.json"
+    t03 = {**truck(truck_id="T03", eta_by_suburb={"Geelong West": at(10, 27, 2)}, load="Insulin"),
+           "timestamp": at(10, 5)}
+    fleet.write_text(json.dumps([t03]))
+    out = tmp_path / "expected_gaps.json"
+    op.main(["--demo-align", "--fleet", str(fleet), "--out", str(out)])
+    doc = json.loads(out.read_text())
+    assert doc["demo_aligned"] is True and [g["truck_id"] for g in doc["gaps"]] == ["T03"]
+    text = capsys.readouterr().out
+    assert "T03 (Insulin) enters a planned outage in Geelong West in 22 min" in text
+    assert "Inside a gap right now: none" in text  # 10:05 is before the 10:22 window

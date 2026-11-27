@@ -6,6 +6,10 @@ truck's ETA in a suburb falls inside an outage window, that is a gap: the
 truck will be out of contact there, and silence then is expected.
 
 plan(trucks, sim_now) -> (warnings, gaps)
+apply_expected_gaps(trucks, sim_now) -> trucks with planned_outage_flagged set (for fusion)
+
+Run: python -m core.outage_planner [--demo-align]
+     reads data/fleet_state.json, writes data/expected_gaps.json, prints warnings.
 """
 import json
 import logging
@@ -222,3 +226,59 @@ def apply_expected_gaps(trucks: list[dict], sim_now: datetime, gaps_path: Path =
                 break
         out.append(t)
     return out
+
+
+# ---------------------------------------------------------------- CLI
+
+def sim_time(trucks: list[dict]) -> datetime | None:
+    """Simulation clock from the trucks' "timestamp" (all trucks share one tick)."""
+    for t in trucks:
+        if t.get("timestamp"):
+            when = datetime.fromisoformat(t["timestamp"])
+            if when.tzinfo is not None:
+                return when
+    return None
+
+
+def format_warning(w: dict) -> str:
+    safe = "no limit" if w["safe_minutes"] is None else f"{w['safe_minutes']} min"
+    return (f"{w['truck_id']} ({w['load']}) enters a planned outage in {w['suburb']} in "
+            f"{w['minutes_until_outage']} min, out of contact ~{w['outage_minutes']} min "
+            f"({w['root_cause']}, {w['technology']}, {w['window']}). "
+            f"Worst-case safe time after pre-cool: {safe}.\n    Action: {w['action']}")
+
+
+def main(argv: list[str] | None = None):
+    import argparse  # noqa: PLC0415
+
+    p = argparse.ArgumentParser(description="Planned outage pre-cool planner: writes data/expected_gaps.json")
+    p.add_argument("--demo-align", action="store_true",
+                   help="demo only: use data/recorded/ and move the planned window onto the sim clock")
+    p.add_argument("--fleet", default=str(DATA / "fleet_state.json"))
+    p.add_argument("--out", default=str(GAPS_PATH))
+    a = p.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+
+    fleet = Path(a.fleet)
+    if not fleet.exists():
+        raise SystemExit(f"No {fleet} yet: run the simulator first (python -m simulator.fleet_sim).")
+    trucks = json.loads(fleet.read_text())
+    sim_now = sim_time(trucks)
+    if sim_now is None:
+        raise SystemExit(f"{fleet} has no timezone-aware timestamp")
+
+    warnings, gaps = plan(trucks, sim_now, demo_align=a.demo_align)
+    write_gaps(gaps, sim_now, demo_aligned=a.demo_align, path=Path(a.out))
+    print(f"Planning at simulation time {sim_now:%Y-%m-%d %H:%M %Z}"
+          + ("  [DEMO: windows aligned to sim clock]" if a.demo_align else ""))
+    for w in warnings:
+        print("  " + format_warning(w))
+    if not warnings:
+        print("  No trucks are heading into a planned outage.")
+    flagged = [t["truck_id"] for t in apply_expected_gaps(trucks, sim_now, a.out)
+               if t.get("planned_outage_flagged")]
+    print(f"Wrote {len(gaps)} gaps to {a.out}. Inside a gap right now: {', '.join(flagged) or 'none'}")
+
+
+if __name__ == "__main__":
+    main()
