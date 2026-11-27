@@ -3,6 +3,7 @@ fastapi
 uvicorn
 requests
 python-dotenv
+tzdata  # time zones on Windows
 
 # Data & model
 pandas
@@ -16,3 +17,6 @@ folium
 streamlit-folium
 
 # AI agent: add the LLM SDK once we pick one (e.g. anthropic or openai)
+
+# Tests
+pytest
