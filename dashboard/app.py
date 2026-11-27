@@ -1,4 +1,4 @@
-"""Ops dashboard: KPIs, map, ranked incidents with countdowns, pre-cool warnings.
+"""Ops dashboard: friendly overview of the dark trucks, what to do, and where they are.
 
 Run: python -m streamlit run dashboard/app.py
 Reads data/incidents.json (written by `python -m core.ranker`).
@@ -14,29 +14,46 @@ import streamlit as st
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 
-# Status colour + label per cause. Tier 0 (already unsafe) overrides the cause.
+# Per status: label, soft background, strong text colour, icon. Tier 0 overrides the cause.
 STATUS = {
-    "unsafe":          ("UNSAFE",          "#E5484D"),
-    "suspicious":      ("SUSPICIOUS",      "#8B5CF6"),
-    "off_route":       ("OFF ROUTE",       "#F97316"),
-    "tracker_fault":   ("TRACKER FAULT",   "#EAB308"),
-    "patchy_coverage": ("PATCHY COVERAGE", "#14B8A6"),
-    "no_coverage":     ("NO COVERAGE",     "#14B8A6"),
-    "expected_gap":    ("EXPECTED GAP",    "#14B8A6"),
+    "unsafe":          ("Already unsafe",  "#3A1D20", "#FF7A75", "🔥"),
+    "suspicious":      ("Suspicious",      "#2A2142", "#B9A2FF", "🕵️"),
+    "off_route":       ("Off route",       "#3A2618", "#FFA766", "🧭"),
+    "tracker_fault":   ("Tracker fault",   "#38301A", "#FFD25E", "📡"),
+    "patchy_coverage": ("Patchy coverage", "#16312E", "#5EDBC9", "📶"),
+    "no_coverage":     ("No coverage",     "#16312E", "#5EDBC9", "📶"),
+    "expected_gap":    ("Expected gap",    "#16312E", "#5EDBC9", "❄️"),
 }
-PRECOOL_BLUE = "#3B6FE0"
+OTHER = ("Unknown", "#262A31", "#A7AFBA", "❔")
+INSET = "#23272F"     # boxes inside coloured cards
+LOAD_ICON = {"vaccines": "💉", "insulin": "💊", "seafood": "🐟", "dairy": "🥛", "produce": "🥬"}
 
 CSS = """
 <style>
-.block-container {padding-top: 1.5rem;}
-.card {background:#FFFFFF; border:1px solid #E6EAF2; border-radius:12px;
-       padding:14px 16px; margin-bottom:10px;}
-.kpi-label {color:#6B7280; font-size:0.8rem;}
-.kpi-value {font-size:1.6rem; font-weight:700; color:#1F2937;}
-.badge {display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.7rem;
-        font-weight:700; color:#FFFFFF;}
-.muted {color:#6B7280; font-size:0.82rem;}
-.timer {font-family:ui-monospace,Consolas,monospace; font-weight:700; font-size:1.05rem;}
+.block-container {padding-top: 2.4rem; max-width: 1400px;}
+.card {background:#1A1D23; border:1px solid #262A31; border-radius:22px; padding:18px 20px;
+       margin-bottom:14px; box-shadow:0 8px 24px rgba(0,0,0,0.25);}
+.section {display:flex; justify-content:space-between; align-items:baseline; margin:4px 2px 10px;}
+.section b {font-size:1.15rem;}
+.section span {color:#8B929C; font-size:0.8rem;}
+.hello {font-size:2.1rem; font-weight:700; line-height:1.15;}
+.sub {color:#8B929C; font-size:0.9rem; margin-top:4px;}
+.stat {border-radius:18px; padding:14px 16px; margin-bottom:12px;}
+.stat .n {font-size:1.6rem; font-weight:700;}
+.stat .l {font-size:0.8rem; opacity:0.8;}
+.icon {display:inline-flex; align-items:center; justify-content:center; width:46px; height:46px;
+       border-radius:14px; font-size:1.4rem; flex-shrink:0;}
+.row {display:flex; align-items:center; gap:14px; padding:10px 0; border-bottom:1px dashed #2C3038;}
+.row:last-child {border-bottom:none;}
+.row .main {flex:1; min-width:0;}
+.row .title {font-weight:600;}
+.row .meta {color:#8B929C; font-size:0.8rem; margin-top:2px;}
+.tag {display:inline-block; border-radius:999px; padding:3px 10px; font-size:0.72rem; font-weight:600;}
+.time {font-weight:700; font-size:0.95rem; white-space:nowrap;}
+.hero {border-radius:22px; padding:20px 22px; margin-bottom:14px;}
+.hero .big {font-size:2.6rem; font-weight:800; line-height:1;}
+.hero .label {font-size:0.8rem; opacity:0.75;}
+.muted {color:#8B929C; font-size:0.85rem;}
 </style>
 """
 
@@ -49,9 +66,13 @@ def load_incidents() -> tuple[dict, bool]:
     return json.loads((DATA / "sample_incidents.json").read_text()), True
 
 
-def status_of(incident: dict) -> tuple[str, str]:
+def status_of(incident: dict) -> tuple[str, str, str, str]:
     key = "unsafe" if incident.get("tier") == 0 else incident.get("cause", "")
-    return STATUS.get(key, (str(key).upper(), "#6B7280"))
+    return STATUS.get(key, OTHER)
+
+
+def load_icon(load: str) -> str:
+    return LOAD_ICON.get(str(load).lower(), "📦")
 
 
 def fmt_minutes(minutes) -> str:
@@ -66,86 +87,142 @@ def fmt_minutes(minutes) -> str:
     return f"{h}h {m:02d}m" if h else f"{m}m"
 
 
-def kpi(col, label: str, value: str):
-    col.markdown(f'<div class="card"><div class="kpi-label">{label}</div>'
-                 f'<div class="kpi-value">{value}</div></div>', unsafe_allow_html=True)
+def sim_time(data: dict, incidents: list[dict]) -> datetime | None:
+    stamp = next((i["timestamp"] for i in incidents if i.get("timestamp")), data.get("generated_at"))
+    try:
+        return datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
 
 
-def incident_card(i: dict):
-    label, colour = status_of(i)
-    st.markdown(f"""
-<div class="card" style="border-left:5px solid {colour}">
-  <div style="display:flex; justify-content:space-between; align-items:center">
-    <b>#{i.get('rank', '-')} &nbsp;{i['truck_id']}</b>
-    <span class="badge" style="background:{colour}">{label}</span>
+def section(title: str, note: str = ""):
+    st.markdown(f'<div class="section"><b>{title}</b><span>{note}</span></div>', unsafe_allow_html=True)
+
+
+def html(block: str):
+    st.markdown(block, unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------- columns
+
+def greeting(data: dict, incidents: list[dict]):
+    now = sim_time(data, incidents)
+    when = now.strftime("%A %d %b, %I:%M %p") if now else ""
+    html(f'<div class="hello">Cold-Chain<br>Guardian 🧊</div><div class="sub">{when} (sim time)</div>')
+    st.write("")
+    st.button("↻  Refresh", type="primary", use_container_width=True)
+
+    value = sum(i.get("load_value_aud", 0) for i in incidents)
+    urgent = sum(1 for i in incidents if (i.get("worst_case_minutes_left") or 1e9) <= 60)
+    stats = [
+        ("🚚", str(len(incidents)), "trucks dark", "#38301A", "#FFD25E"),
+        ("⏱️", str(urgent), "under 1 hour", "#3A1D20", "#FF7A75"),
+        ("💰", f"${value / 1000:,.0f}k", "value at risk", "#3A2618", "#FFA766"),
+        ("🛡️", f"${data.get('dollars_saved_aud', 0) / 1000:,.0f}k", "loads protected", "#1C3324", "#7FD69A"),
+    ]
+    a, b = st.columns(2)
+    for n, (icon, num, label, bg, fg) in enumerate(stats):
+        (a if n % 2 == 0 else b).markdown(
+            f'<div class="stat" style="background:{bg}; color:{fg}"><div>{icon}</div>'
+            f'<div class="n">{num}</div><div class="l">{label}</div></div>', unsafe_allow_html=True)
+
+
+def top_priority(incidents: list[dict]):
+    section("Top priority", "handle this first")
+    if not incidents:
+        html('<div class="hero" style="background:#1C3324; color:#7FD69A">'
+             '<div class="big">All clear ✨</div><div class="label">No trucks are dark.</div></div>')
+        return
+    i = incidents[0]
+    label, bg, fg, icon = status_of(i)
+    html(f"""
+<div class="hero" style="background:{bg}; color:{fg}">
+  <div style="display:flex; justify-content:space-between; align-items:flex-start">
+    <div class="icon" style="background:{INSET}">{load_icon(i.get('load'))}</div>
+    <div style="text-align:right"><div class="big">{fmt_minutes(i.get('worst_case_minutes_left'))}</div>
+         <div class="label">worst case until unsafe</div></div>
   </div>
-  <div class="muted">{i.get('load', '')} · ${i.get('load_value_aud', 0):,} · {i.get('suburb', '')}</div>
-  <div style="margin-top:6px">Worst case unsafe in
-    <span class="timer" style="color:{colour}">{fmt_minutes(i.get('worst_case_minutes_left'))}</span></div>
-  <div class="muted">Dark {i.get('minutes_since_last_reading', '-')} min · last {i.get('last_temp_c', '-')} °C</div>
-  <div style="margin-top:6px">→ {i.get('default_action', '')}</div>
-</div>""", unsafe_allow_html=True)
+  <div style="margin-top:18px; font-size:1.4rem; font-weight:700">{i['truck_id']} · {label} {icon}</div>
+  <div style="margin-top:4px">{i.get('load', '')} · ${i.get('load_value_aud', 0):,} · {i.get('suburb', '')}</div>
+  <div style="margin-top:14px; background:{INSET}; color:#E8EAED; border-radius:14px; padding:10px 12px">
+    👉 {i.get('default_action', '')}</div>
+</div>""")
+
+
+def action_list(incidents: list[dict]):
+    section("Today's actions", f"{len(incidents)} trucks, worst first")
+    if not incidents:
+        html('<div class="card muted">Nothing to do right now.</div>')
+        return
+    rows = []
+    for i in incidents:
+        label, bg, fg, icon = status_of(i)
+        rows.append(f"""
+<div class="row">
+  <div class="icon" style="background:{bg}">{icon}</div>
+  <div class="main">
+    <div class="title">#{i.get('rank', '-')} {i['truck_id']} · {i.get('default_action', '')}</div>
+    <div class="meta">{load_icon(i.get('load'))} {i.get('load', '')} · ${i.get('load_value_aud', 0):,}
+      · 📍 {i.get('suburb', '')} · dark {i.get('minutes_since_last_reading', '-')} min</div>
+  </div>
+  <div style="text-align:right">
+    <span class="tag" style="background:{bg}; color:{fg}">{label}</span>
+    <div class="time" style="color:{fg}; margin-top:4px">⏱ {fmt_minutes(i.get('worst_case_minutes_left'))}</div>
+  </div>
+</div>""")
+    html(f'<div class="card">{"".join(rows)}</div>')
+
+
+def fleet_map(incidents: list[dict]):
+    section("Where they are", "colour = status")
+    points = [{"lat": i["lat"], "lng": i["lng"], "color": status_of(i)[2]}
+              for i in incidents if i.get("lat") is not None and i.get("lng") is not None]
+    if points:
+        st.map(pd.DataFrame(points), latitude="lat", longitude="lng",
+               color="color", size=1500, zoom=8, use_container_width=True, height=330)
+    else:
+        html('<div class="card muted">No truck positions in this data.</div>')
+
+
+def precool(warnings: list[dict]):
+    section("Pre-cool alerts", "planned outages ahead")
+    if not warnings:
+        html('<div class="hero" style="background:#18263D; color:#8CB8FF">'
+             '<div style="font-size:1.6rem">❄️</div>'
+             '<div style="font-weight:700; margin-top:6px">No planned outages ahead</div>'
+             '<div class="label">Trucks heading into one will show up here.</div></div>')
+    for w in warnings:
+        html(f"""
+<div class="hero" style="background:#18263D; color:#8CB8FF">
+  <div style="font-size:1.6rem">❄️</div>
+  <div style="font-weight:700; margin-top:6px">{w.get('truck_id', '')} → {w.get('suburb', '')}
+    in {fmt_minutes(w.get('minutes_until_outage'))}</div>
+  <div class="label">Out of contact ~{fmt_minutes(w.get('outage_minutes'))}</div>
+  <div style="margin-top:12px; background:{INSET}; color:#E8EAED; border-radius:14px; padding:10px 12px">
+    👉 {w.get('action', '')}</div>
+</div>""")
 
 
 def main():
     st.set_page_config(page_title="Cold-Chain Guardian", page_icon="🧊", layout="wide")
-    st.markdown(CSS, unsafe_allow_html=True)
+    html(CSS)
 
     data, is_sample = load_incidents()
     incidents = data.get("incidents", [])
     warnings = data.get("planned_outage_warnings", [])
-
-    head, button = st.columns([5, 1], vertical_alignment="center")
-    updated = data.get("generated_at", "")
-    try:
-        updated = datetime.fromisoformat(updated).strftime("%d %b %H:%M")
-    except ValueError:
-        pass
-    head.markdown(f"## 🧊 Cold-Chain Guardian\n<span class='muted'>Updated {updated}</span>",
-                  unsafe_allow_html=True)
-    button.button("Refresh", use_container_width=True)
     if is_sample:
         st.warning("Showing SAMPLE data: run `python -m core.ranker` to write data/incidents.json.")
 
-    # KPI row
-    c1, c2, c3, c4 = st.columns(4)
-    kpi(c1, "Trucks dark", str(len(incidents)))
-    top = incidents[0] if incidents else None
-    kpi(c2, "Top priority", f"{top['truck_id']} · {status_of(top)[0].title()}" if top else "None")
-    kpi(c3, "Value at risk", f"${sum(i.get('load_value_aud', 0) for i in incidents):,}")
-    kpi(c4, "Loads protected", f"${data.get('dollars_saved_aud', 0):,}")
-
-    # Map + ranked list
-    left, right = st.columns([3, 2])
+    left, middle, right = st.columns([1.05, 1.25, 1.7], gap="large")
     with left:
-        st.markdown("#### Fleet map")
-        points = [{"lat": i["lat"], "lng": i["lng"], "color": status_of(i)[1]}
-                  for i in incidents if i.get("lat") is not None and i.get("lng") is not None]
-        if points:
-            st.map(pd.DataFrame(points), latitude="lat", longitude="lng",
-                   color="color", size=1500, zoom=8, use_container_width=True)
-        else:
-            st.info("No truck positions in this data.")
+        greeting(data, incidents)
+    with middle:
+        top_priority(incidents)
+        precool(warnings)
     with right:
-        st.markdown("#### Ranked incidents")
-        if not incidents:
-            st.success("No trucks are dark.")
-        for i in incidents:
-            incident_card(i)
+        action_list(incidents)
 
-    # Pre-cool warnings
-    st.markdown("#### Planned outage warnings")
-    if not warnings:
-        st.markdown('<div class="card muted">No planned outages ahead on active routes.</div>',
-                    unsafe_allow_html=True)
-    for w in warnings:
-        st.markdown(f"""
-<div class="card" style="border-left:5px solid {PRECOOL_BLUE}">
-  <span class="badge" style="background:{PRECOOL_BLUE}">PRE-COOL</span>
-  &nbsp;<b>{w.get('truck_id', '')}</b> enters a planned outage in <b>{w.get('suburb', '')}</b>
-  in {fmt_minutes(w.get('minutes_until_outage'))}, out of contact ~{fmt_minutes(w.get('outage_minutes'))}
-  <div style="margin-top:6px">→ {w.get('action', '')}</div>
-</div>""", unsafe_allow_html=True)
+    fleet_map(incidents)
 
 
 main()
