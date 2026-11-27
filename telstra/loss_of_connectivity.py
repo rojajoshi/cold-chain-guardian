@@ -98,3 +98,25 @@ def subscribe_fleet(trucks: list[dict], notification_destination: str = DEFAULT_
     """
     msisdns = [t["tracker_msisdn"] for t in trucks]
     return results_by_msisdn(create_subscriptions(msisdns, notification_destination))
+
+
+if __name__ == "__main__":
+    trucks = json.loads((DATA / "trucks.json").read_text())
+    print("Subscribing tracker SIMs (plus two sandbox trigger numbers)...")
+    trucks += [{"tracker_msisdn": "61400000403"}, {"tracker_msisdn": "61400000409"}]
+    results = subscribe_fleet(trucks)
+    for msisdn, r in results.items():
+        if r["ok"]:
+            print(f"  {msisdn}: {r.get('note') or 'subscribed ' + str(r['subscription_id'])}")
+        else:
+            print(f"  {msisdn}: FAILED {r['error']}")
+
+    listed = list_subscriptions().get("subscriptions", [])
+    print(f"List: {len(listed)} subscriptions (sandbox always returns the same sample list)")
+
+    first = next((r["subscription_id"] for r in results.values() if r.get("subscription_id")), None)
+    if first:
+        got = get_subscription(first)
+        print(f"Get {first}: msisdn {got.get('msisdn')}")
+        delete_subscription(first)
+        print(f"Delete {first}: ok")
