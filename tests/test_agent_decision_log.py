@@ -7,7 +7,7 @@ from agent import decision_log as dl
 from agent import detective as d
 from agent import tools
 from core.ranker import TZ
-from tests.test_agent_detective import DEPOTS, GOOD_REPLY, ROUTES, T07, write_incident
+from tests.test_agent_detective import DEPOTS, GOOD_REPLY, ROUTES, T07, mock_telstra, write_incident
 
 C7_KEYS = ["timestamp", "truck_id", "cause", "action", "explanation", "needs_approval", "approved"]
 
@@ -15,6 +15,7 @@ C7_KEYS = ["timestamp", "truck_id", "cause", "action", "explanation", "needs_app
 @pytest.fixture(autouse=True)
 def data(tmp_path, monkeypatch):
     d.clear_cache()
+    mock_telstra(monkeypatch)
     monkeypatch.setattr(tools, "DATA", tmp_path)
     (tmp_path / "depots.json").write_text(json.dumps(DEPOTS))
     (tmp_path / "routes.json").write_text(json.dumps(ROUTES))

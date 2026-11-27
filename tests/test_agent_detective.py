@@ -8,6 +8,8 @@ import pytest
 
 from agent import detective as d
 from agent import tools
+from telstra import location_verification as lv
+from telstra import network_availability as na
 
 T07 = {"rank": 2, "truck_id": "T07", "tier": 2, "cause": "off_route", "score": 25200,
        "worst_case_minutes_left": 74.9, "default_action": "Call driver now, prepare reroute to nearest depot",
@@ -29,9 +31,17 @@ GOOD_REPLY = json.dumps({
     "confidence": "high"})
 
 
+def mock_telstra(monkeypatch):
+    """The prefetched checks, offline: healthy network, driver's phone off route."""
+    monkeypatch.setattr(na, "get_status", lambda *a: {"current": [], "near_future": [], "far_future": []})
+    monkeypatch.setattr(na, "network_state", lambda *a, **k: na.HEALTHY)
+    monkeypatch.setattr(lv, "verify_circle", lambda phone, circle: lv.OFF_ROUTE)
+
+
 @pytest.fixture(autouse=True)
 def fresh(tmp_path, monkeypatch):
     d.clear_cache()
+    mock_telstra(monkeypatch)
     monkeypatch.setattr(tools, "DATA", tmp_path)
     (tmp_path / "depots.json").write_text(json.dumps(DEPOTS))
     (tmp_path / "routes.json").write_text(json.dumps(ROUTES))
@@ -55,12 +65,12 @@ def llm(monkeypatch):
     monkeypatch.setenv("LLM_MODEL", "main-model")
     monkeypatch.delenv("LLM_FALLBACK_MODEL", raising=False)
 
-    def setup(reply=GOOD_REPLY, use_tools=(("nearest_depot", {"truck_id": "T07"}),)):
+    def setup(reply=GOOD_REPLY, use_tools=()):
         def fake(model, system, prompt, fns):
             by_name = {f.__name__: f for f in fns}
             for name, args in use_tools:
                 by_name[name](**args)
-            calls.append(prompt)
+            calls.append({"prompt": prompt, "tools": sorted(by_name)})
             return reply
         monkeypatch.setattr(d, "_generate", fake)
         return calls
@@ -69,14 +79,37 @@ def llm(monkeypatch):
 
 # ---- investigate with a (mocked) LLM that calls tools ----
 
-def test_investigate_uses_tools_and_returns_evidence(llm):
-    llm()
+def test_investigate_prefetches_checks_then_makes_one_llm_call(llm):
+    calls = llm()
     r = d.investigate("T07")
     assert r["truck_id"] == "T07" and r["cause"] == "off_route" and r["mode"] == "llm"
     assert r["confidence"] == "high" and "Laverton" in r["recommended_action"]
-    assert [e["tool"] for e in r["evidence"]] == ["get_truck", "nearest_depot"]
-    assert r["evidence"][1]["result"]["drive_minutes"] == 7
+    assert [e["tool"] for e in r["evidence"]] == ["get_truck", "check_network", "verify_driver", "nearest_depot"]
+    network, driver, depot = (e["result"] for e in r["evidence"][1:])
+    assert network["network"] == "healthy" and driver["result"] == "FALSE" and depot["drive_minutes"] == 7
     assert "+61400002001" not in json.dumps(r["evidence"])
+    (call,) = calls  # one request, with the checks' results in the prompt
+    assert '"verify_driver"' in call["prompt"] and '"drive_minutes": 7' in call["prompt"]
+    assert call["tools"] == ["get_incidents", "get_precool_warnings", "locate_phone"]  # only what it lacks
+
+
+def test_llm_may_still_call_an_extra_tool(llm, monkeypatch):
+    from telstra import location_retrieval as lr
+    monkeypatch.setattr(lr, "retrieve_location", lambda phone: {"status": "ok", "lat": -37.86, "lng": 144.83,
+                                                                "radius_m": 800, "last_location_time": None})
+    llm(use_tools=(("locate_phone", {"truck_id": "T07"}),))
+    r = d.investigate("T07")
+    assert [e["tool"] for e in r["evidence"]][-1] == "locate_phone" and r["mode"] == "llm"
+
+
+def test_failed_check_is_passed_on_as_an_error_not_a_crash(llm, monkeypatch):
+    def down(*a):
+        raise RuntimeError("sandbox down")
+    monkeypatch.setattr(lv, "verify_circle", down)
+    calls = llm()
+    r = d.investigate("T07")
+    assert "error" in r["evidence"][2]["result"] and r["mode"] == "llm"
+    assert '"error"' in calls[0]["prompt"]
 
 
 def test_invented_number_falls_back_to_offline(llm):
@@ -211,7 +244,7 @@ def gemini(monkeypatch):
 
         def fake(model, system, prompt, fns):
             log["models"].append(model)
-            {f.__name__: f for f in fns}["nearest_depot"](truck_id="T07")
+            {f.__name__: f for f in fns}["get_precool_warnings"]()  # an extra tool call per attempt
             step = steps.pop(0)
             if isinstance(step, int):
                 raise FakeAPIError(step)
@@ -227,7 +260,7 @@ def test_503_is_retried_once_after_2_seconds(gemini):
     assert r["mode"] == "llm"
     assert log["models"] == ["main-model", "main-model"] and log["sleeps"] == [2]
     # the failed attempt's tool calls are not kept as evidence
-    assert [e["tool"] for e in r["evidence"]] == ["get_truck", "nearest_depot"]
+    assert [e["tool"] for e in r["evidence"]] == [*d.PREFETCHED, "get_precool_warnings"]
 
 
 def test_fallback_model_after_main_model_fails_twice(gemini):

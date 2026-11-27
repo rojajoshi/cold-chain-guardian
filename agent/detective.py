@@ -8,6 +8,9 @@ ask(question) -> answer (dashboard chat)
 LLM: Google Gemini via google-genai (LLM_API_KEY, LLM_MODEL in .env). The model
 calls the functions in agent/tools.py; every tool result it used is returned as
 evidence, and an answer quoting a number that isn't in that evidence is rejected.
+Fast path: investigate() runs get_truck, check_network, verify_driver and
+nearest_depot itself and sends the results with the prompt, so one Gemini request
+usually does it; the model may still call the other tools if it needs more.
 
 Re-investigation rule (keeps us inside free-tier rate limits): a truck is sent
 to the LLM again only when its cause or tier changes, or its worst-case time
@@ -62,14 +65,20 @@ Rules:
 - Actions are recommendations for a human operator to approve, never done automatically.
 - Be brief and plain: no jargon, no markdown headings."""
 
-INVESTIGATE_PROMPT = """Investigate truck {truck_id}. Its current record (from get_truck):
-{truck}
+INVESTIGATE_PROMPT = """Investigate truck {truck_id}. These checks have already been run for you
+(tool name, arguments and result):
+{facts}
 
-Call more tools if they help (for example nearest_depot for off_route or tier 0, check_network
-to confirm an outage). Then reply with only a JSON object:
+nearest_depot matters for off_route or tier 0 (reroute or quarantine). These results are
+enough for an investigation: reply now, without calling a tool. Only if a check above
+returned an error may you call one other tool to fill that gap. Reply with only a JSON object:
 {{"explanation": "2-3 plain sentences: what the signals show and the likely cause",
   "recommended_action": "one short action for the operator to approve",
   "confidence": "high" | "medium" | "low"}}"""
+
+# Fast path: investigate() runs these itself and sends the results with the prompt, so a
+# typical investigation is one Gemini request instead of one per tool round trip.
+PREFETCHED = ("get_truck", "check_network", "verify_driver", "nearest_depot")
 
 _cache: dict = {}  # truck_id -> {"key": (cause, tier, band), "result": dict}
 
@@ -114,12 +123,13 @@ def _retryable(err: Exception) -> bool:
     return getattr(err, "code", None) in RETRY_STATUS
 
 
-def _call_llm(system: str, prompt: str, evidence: list) -> str:
+def _call_llm(system: str, prompt: str, evidence: list, fns: list | None = None) -> str:
     """Ask the LLM, recording every tool call it makes into evidence.
 
     LLM_MODEL first, then LLM_FALLBACK_MODEL. Each model gets one retry after
     RETRY_DELAY_S on 503/429. Raises the last error if every attempt fails, so
-    the caller can switch to the offline template.
+    the caller can switch to the offline template. fns: the tools the LLM may
+    call (default: all of them).
     """
     if not api_key():
         raise RuntimeError("LLM_API_KEY is not set")
@@ -130,7 +140,7 @@ def _call_llm(system: str, prompt: str, evidence: list) -> str:
         for attempt in (1, 2):
             evidence[:] = base  # drop tool calls from a failed attempt
             try:
-                return _generate(model, system, prompt, _recording(evidence))
+                return _generate(model, system, prompt, _recording(evidence, fns))
             except Exception as e:  # noqa: BLE001 - any failure moves us down the chain
                 last = e
                 log.warning("LLM %s attempt %d failed: %s", model, attempt, str(e)[:200])
@@ -141,8 +151,8 @@ def _call_llm(system: str, prompt: str, evidence: list) -> str:
     raise last
 
 
-def _recording(evidence: list) -> list:
-    """The agent tools, wrapped so each call the LLM makes is kept as evidence."""
+def _recording(evidence: list, fns: list | None = None) -> list:
+    """The agent tools (or fns), wrapped so each call the LLM makes is kept as evidence."""
     def wrap(fn):
         def recorded(*args, **kwargs):
             result = fn(*args, **kwargs)
@@ -151,7 +161,7 @@ def _recording(evidence: list) -> list:
         recorded.__name__, recorded.__doc__ = fn.__name__, fn.__doc__
         recorded.__wrapped__ = fn  # keeps the signature, so the SDK can build the schema
         return recorded
-    return [wrap(fn) for fn in tools.TOOLS]
+    return [wrap(fn) for fn in (tools.TOOLS if fns is None else fns)]
 
 
 # ---------------------------------------------------------------- number guard
@@ -199,10 +209,22 @@ def cache_key(truck: dict) -> tuple:
     return truck.get("cause"), truck.get("tier"), time_band(truck.get("worst_case_minutes_left"))
 
 
+def prefetch(truck_id: str, truck: dict) -> list[dict]:
+    """Evidence for the fast path: get_truck plus the checks every investigation needs.
+    Tools never raise; a failed check is an {"error": ...} result the LLM reports as unavailable."""
+    calls = [("check_network", {"suburb": truck.get("suburb"), "state": truck.get("state"),
+                                "postcode": truck.get("postcode")}),
+             ("verify_driver", {"truck_id": truck_id}),
+             ("nearest_depot", {"truck_id": truck_id})]
+    return ([{"tool": "get_truck", "args": {"truck_id": truck_id}, "result": truck}]
+            + [{"tool": name, "args": args, "result": getattr(tools, name)(**args)} for name, args in calls])
+
+
 def _llm_investigation(truck_id: str, truck: dict) -> dict:
-    evidence = [{"tool": "get_truck", "args": {"truck_id": truck_id}, "result": truck}]
-    prompt = INVESTIGATE_PROMPT.format(truck_id=truck_id, truck=json.dumps(truck))
-    reply = _parse_json(_call_llm(SYSTEM_PROMPT, prompt, evidence))
+    evidence = prefetch(truck_id, truck)
+    prompt = INVESTIGATE_PROMPT.format(truck_id=truck_id, facts=json.dumps(evidence, indent=1))
+    extra = [f for f in tools.TOOLS if f.__name__ not in PREFETCHED]
+    reply = _parse_json(_call_llm(SYSTEM_PROMPT, prompt, evidence, extra))
     explanation = str(reply.get("explanation", "")).strip()
     action = str(reply.get("recommended_action", "")).strip()
     if not explanation or not action:
