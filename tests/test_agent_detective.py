@@ -160,3 +160,22 @@ def test_live_gemini_investigates_t07():
     print(json.dumps({k: v for k, v in r.items() if k != "evidence"}, indent=2))
     print("tools used:", [e["tool"] for e in r["evidence"]])
     assert r["mode"] == "llm" and r["explanation"] and r["recommended_action"]
+
+
+# ---- no live countdown numbers in explanations ----
+
+def test_system_prompt_keeps_countdown_numbers_out_of_explanations():
+    p = d.SYSTEM_PROMPT
+    assert "don't quote the time left or the $ at risk" in p
+    assert all(f in p for f in ("worst_case_minutes_left", "spoilage_risk_aud", "security_risk_aud"))
+    assert "under 30 minutes" in p and "under 60 minutes" in p
+
+
+def test_band_wording_passes_number_guard(llm, fresh):
+    # 30 and 60 are in no tool result here, but band words are allowed
+    write_incident(fresh, {**T07, "worst_case_minutes_left": 45.2})
+    llm(reply=json.dumps({"explanation": "T07 is off route near Altona North with under 60 minutes "
+                                         "before the load could pass 8 C, not yet under 30 minutes.",
+                          "recommended_action": "Call the driver now", "confidence": "high"}),
+        use_tools=())
+    assert d.investigate("T07")["mode"] == "llm"

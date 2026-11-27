@@ -28,6 +28,7 @@ load_dotenv()
 DEFAULT_MODEL = "gemini-3.8-flash"
 MAX_TOOL_CALLS = 6
 TIME_BANDS = (60, 30)  # re-investigate when time left crosses these (minutes)
+BAND_WORDS = {str(b) for b in TIME_BANDS}  # "under 30 minutes" is allowed in explanations
 CONFIDENCE = ("high", "medium", "low")
 LIVE_FIELDS = ("worst_case_minutes_left", "spoilage_risk_aud", "security_risk_aud", "score",
                "rank", "minutes_since_last_reading")
@@ -40,6 +41,10 @@ Verification) and the network at the truck's suburb (Telstra Network Availabilit
 Rules:
 - Use the tools to get facts. Only use numbers that appear in tool results, quoted exactly
   as given (minutes stay minutes, dollars as given). Never estimate or invent a number.
+- In an investigation's explanation and action, don't quote the time left or the $ at risk
+  (worst_case_minutes_left, spoilage_risk_aud, security_risk_aud, score): the dashboard
+  shows them as a live countdown. If urgency matters, use a band: "more than 60 minutes",
+  "under 60 minutes" or "under 30 minutes".
 - If a tool returns an error, say that check was unavailable; don't guess its result.
 - Actions are recommendations for a human operator to approve, never done automatically.
 - Be brief and plain: no jargon, no markdown headings."""
@@ -155,7 +160,7 @@ def _llm_investigation(truck_id: str, truck: dict) -> dict:
     action = str(reply.get("recommended_action", "")).strip()
     if not explanation or not action:
         raise ValueError("LLM reply is missing explanation or recommended_action")
-    bad = unsupported_numbers(f"{explanation} {action}", evidence)
+    bad = unsupported_numbers(f"{explanation} {action}", evidence) - BAND_WORDS
     if bad:
         raise ValueError(f"LLM used numbers not in any tool result: {sorted(bad)}")
     confidence = str(reply.get("confidence", "")).lower()
