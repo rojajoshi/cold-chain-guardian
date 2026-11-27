@@ -181,3 +181,41 @@ def test_sim_time_comes_from_the_trucks_timestamp():
 @pytest.mark.parametrize("trucks", [[], [{"truck_id": "A"}], [{"timestamp": "2026-12-02T11:00:00"}]])
 def test_no_usable_timestamp_means_real_time(trucks):
     assert fusion.sim_time(trucks) is None
+
+
+# ---- main(): planner gaps are applied before fusing (normal runs only)
+
+@pytest.fixture
+def quiet_main(monkeypatch, tmp_path):
+    """Run fusion.main() without the APIs or writing files; record what reaches fuse_fleet."""
+    seen = {}
+    (tmp_path / "fleet_state.json").write_text(
+        '[{"truck_id": "T03", "timestamp": "2026-11-27T10:22:00+11:00"}]')
+    monkeypatch.setattr(fusion, "DATA", tmp_path)
+    monkeypatch.setattr(fusion, "load_routes", lambda: {})
+    monkeypatch.setattr(fusion, "write_fused", lambda fused: None)
+
+    def apply(trucks, sim_now):
+        seen["applied_at"] = sim_now
+        return [dict(t, planned_outage_flagged=True) for t in trucks]
+
+    def fuse(trucks, routes, now=None):
+        seen["trucks"] = trucks
+        return [dict(t, cause="expected_gap", signals={}) for t in trucks]
+
+    monkeypatch.setattr(fusion, "apply_expected_gaps", apply)
+    monkeypatch.setattr(fusion, "fuse_fleet", fuse)
+    return seen
+
+
+def test_main_applies_expected_gaps_at_sim_time(quiet_main):
+    fusion.main([])
+    assert quiet_main["applied_at"] == datetime(2026, 11, 27, 10, 22,
+                                                tzinfo=ZoneInfo("Australia/Melbourne"))
+    assert quiet_main["trucks"][0]["planned_outage_flagged"] is True
+
+
+def test_demo_run_skips_the_planner(quiet_main):
+    fusion.main(["--demo"])
+    assert "applied_at" not in quiet_main
+    assert not any(t.get("planned_outage_flagged") for t in quiet_main["trucks"])
