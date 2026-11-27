@@ -6,8 +6,12 @@ Output: C2 = the same dict plus "cause" and "signals", which core.ranker reads.
 Causes (see the Decision Logic table in README.md):
   tracker_fault, patchy_coverage, off_route, suspicious, no_coverage, expected_gap
 Online trucks get cause None and are skipped by the ranker.
+
+Run: python -m core.fusion   (calls the Telstra sandbox, writes data/fused_state.json)
 """
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from telstra import location_verification as lv
@@ -140,3 +144,33 @@ def fuse_fleet(trucks: list[dict], routes: dict, partial_streaks: dict | None = 
 
 def load_routes(path: Path = DATA / "routes.json") -> dict:
     return {r["route_id"]: r["circles"] for r in json.loads(path.read_text())}
+
+
+def write_fused(fused: list[dict], path: Path = DATA / "fused_state.json") -> None:
+    """Atomic write (temp file + os.replace) so the ranker never reads half a file."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(fused, f, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def main():
+    fleet_file = DATA / "fleet_state.json"
+    if not fleet_file.exists():
+        raise SystemExit(f"No {fleet_file} yet: run the simulator first.")
+    fused = fuse_fleet(json.loads(fleet_file.read_text()), load_routes())
+    write_fused(fused)
+    for t in fused:
+        s = t["signals"]
+        note = f"  ! {'; '.join(t['fusion_warnings'])}" if t.get("fusion_warnings") else ""
+        print(f"{t['truck_id']}: {str(t['cause']):<16} phone={s.get('driver_phone', '-'):<11} "
+              f"network={s.get('network', '-')}{note}")
+    print(f"Wrote {len(fused)} trucks to {DATA / 'fused_state.json'}")
+
+
+if __name__ == "__main__":
+    main()
