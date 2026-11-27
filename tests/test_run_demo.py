@@ -109,3 +109,20 @@ def test_incidents_are_stamped_with_the_sim_clock(demo, tmp_path):
         s = demo.tick()
     doc = json.loads((tmp_path / "incidents.json").read_text())
     assert doc["generated_at"] == s["now"].isoformat(timespec="seconds") == "2026-11-27T10:12:00+11:00"
+
+
+def test_each_run_starts_a_fresh_decision_log(demo, tmp_path):
+    for _ in range(12):
+        demo.tick()
+    first_run = decision_log.read()
+    assert first_run
+    second = run_demo.Demo(data=tmp_path, use_llm=False)
+    assert second.prev_log == tmp_path / run_demo.PREV_LOG
+    assert decision_log.read() == []
+    prev = [json.loads(line) for line in second.prev_log.read_text().splitlines()]
+    assert prev == first_run
+
+
+def test_no_previous_log_is_fine(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "DATA", tmp_path)
+    assert run_demo.start_fresh_log(tmp_path) is None

@@ -23,22 +23,27 @@ per tick); on an expired token it falls back to recorded / known answers.
 The agent only calls the LLM when a truck's cause, tier or time band changed;
 --no-llm uses the offline template throughout.
 
+Each run starts a fresh decision log; the previous run's log is moved to
+data/decision_log.prev.jsonl (replacing the one before it).
+
 Run: python -m scripts.run_demo --ticks 30 --speed 0 [--no-llm]
   --speed = real seconds between ticks (0 = as fast as possible)
 """
 import argparse
 import json
 import logging
+import os
 import time
 from datetime import datetime
 from pathlib import Path
 
-from agent import detective, savings, tools
+from agent import decision_log, detective, savings, tools
 from core import fusion, outage_planner, ranker
 from simulator import fleet_sim
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 TOP_N = 3
+PREV_LOG = "decision_log.prev.jsonl"
 
 
 def enters_outage(gap: dict) -> datetime:
@@ -61,6 +66,17 @@ def current_warnings(trucks: list[dict], gaps: list[dict], now: datetime) -> lis
     return sorted(out, key=lambda w: w["minutes_until_outage"])
 
 
+def start_fresh_log(data: Path) -> Path | None:
+    """Move the last run's decision log to PREV_LOG so this run starts empty.
+    Returns where it went, or None if there was no log."""
+    log = decision_log.log_path()
+    if not log.exists():
+        return None
+    prev = Path(data) / PREV_LOG
+    os.replace(log, prev)
+    return prev
+
+
 class Demo:
     """The pipeline's state between ticks; tick() runs one full cycle."""
 
@@ -73,6 +89,7 @@ class Demo:
         self.partial_streaks: dict = {}
         tools.DATA = self.data  # the agent reads incidents and writes the decision log here
         detective.clear_cache()
+        self.prev_log = start_fresh_log(self.data)
 
         trucks = self.fleet.state()
         self.gaps = outage_planner.plan(trucks, self.fleet.clock.now, demo_align=True,
@@ -145,6 +162,8 @@ def main(argv: list[str] | None = None):
     logging.basicConfig(level=logging.WARNING, format="    %(levelname)s %(name)s: %(message)s")
 
     demo = Demo(use_llm=not a.no_llm, seed=a.seed)
+    if demo.prev_log:
+        print(f"Previous decision log moved to {demo.prev_log}")
     print(f"Demo start {demo.fleet.clock.now:%Y-%m-%d %H:%M %Z} | LLM {'off' if a.no_llm else 'on'} | "
           f"{len(demo.gaps)} planned-outage gaps: "
           + ", ".join(f"{g['truck_id']} {g['suburb']} {g['start'][11:16]}-{g['end'][11:16]}" for g in demo.gaps))
