@@ -100,7 +100,7 @@ class Demo:
         saved = savings.dollars_saved(incidents, warnings, precooled=precooled,
                                       load_values={t["truck_id"]: t["load_value_aud"] for t in trucks})
         ranker.write_incidents(incidents, self.data / "incidents.json", warnings=warnings,
-                               dollars_saved=saved)
+                               dollars_saved=saved, generated_at=now)
 
         started = time.perf_counter()
         investigations = [detective.investigate(i["truck_id"], use_llm=self.use_llm)

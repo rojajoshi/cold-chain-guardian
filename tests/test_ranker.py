@@ -67,3 +67,14 @@ def test_output_file_is_valid_c3_json(tmp_path):
     assert data["dollars_saved_aud"] == 0
     assert [i["truck_id"] for i in data["incidents"]] == ["T09", "T07"]
     assert list(tmp_path.iterdir()) == [path]  # no temp file left behind
+
+
+def test_generated_at_can_be_the_sim_clock(tmp_path):
+    from datetime import datetime
+
+    from core.ranker import TZ
+    path = tmp_path / "incidents.json"
+    write_incidents([], path, generated_at=datetime(2026, 11, 27, 10, 30, tzinfo=TZ))
+    assert json.loads(path.read_text())["generated_at"] == "2026-11-27T10:30:00+11:00"
+    write_incidents([], path)  # default: now, with the Melbourne offset
+    assert datetime.fromisoformat(json.loads(path.read_text())["generated_at"]).utcoffset() is not None

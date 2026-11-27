@@ -101,3 +101,11 @@ def test_current_warnings_skips_dark_and_flagged_trucks():
     assert [w["truck_id"] for w in run_demo.current_warnings([truck], [gap], now)] == ["T01"]
     assert run_demo.current_warnings([{**truck, "tracker_status": "dark"}], [gap], now) == []
     assert run_demo.current_warnings([{**truck, "planned_outage_flagged": True}], [gap], now) == []
+
+
+def test_incidents_are_stamped_with_the_sim_clock(demo, tmp_path):
+    s = None
+    for _ in range(12):
+        s = demo.tick()
+    doc = json.loads((tmp_path / "incidents.json").read_text())
+    assert doc["generated_at"] == s["now"].isoformat(timespec="seconds") == "2026-11-27T10:12:00+11:00"

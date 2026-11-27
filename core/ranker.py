@@ -28,11 +28,15 @@ def rank(fused: list[dict]) -> list[dict]:
 
 
 def write_incidents(incidents: list[dict], path: Path | str = DATA / "incidents.json",
-                    warnings: list[dict] | None = None, dollars_saved: int = 0) -> dict:
+                    warnings: list[dict] | None = None, dollars_saved: int = 0,
+                    generated_at: datetime | None = None) -> dict:
     """Write the C3 incident list. Writes a temp file then os.replace, so readers
-    never see a half-written file. Returns what was written."""
+    never see a half-written file. Returns what was written.
+
+    generated_at: when the list is for, e.g. the simulation clock (default: now).
+    """
     result = {
-        "generated_at": datetime.now(TZ).isoformat(timespec="seconds"),
+        "generated_at": (generated_at or datetime.now(TZ)).isoformat(timespec="seconds"),
         "incidents": incidents,
         "planned_outage_warnings": warnings or [],
         "dollars_saved_aud": dollars_saved,
