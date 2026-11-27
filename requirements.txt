@@ -16,7 +16,8 @@ pydeck
 folium
 streamlit-folium
 
-# AI agent: add the LLM SDK once we pick one (e.g. anthropic or openai)
+# AI agent (Network Detective): Google Gemini
+google-genai
 
 # Tests
 pytest
