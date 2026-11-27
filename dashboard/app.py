@@ -14,6 +14,7 @@ import pydeck as pdk
 import streamlit as st
 
 DATA = Path(__file__).resolve().parent.parent / "data"
+MAP_HEIGHT = 520  # tall enough to sit beside the action list
 
 # Per status: label and icon. Tier 0 (already unsafe) overrides the cause.
 STATUS = {
@@ -75,8 +76,8 @@ def css(t: dict) -> str:
 .section span {{color:{t['muted']}; font-size:0.8rem;}}
 .hello {{font-size:2.3rem; font-weight:600; line-height:1.1;}}
 .sub {{color:{t['muted']}; font-size:0.9rem; margin-top:4px;}}
-.stat {{border-radius:18px; padding:14px 16px; margin-bottom:12px;}}
-.stat .n {{font-size:1.6rem; font-weight:700;}}
+.stat {{border-radius:16px; padding:10px 14px; margin-bottom:10px;}}
+.stat .n {{font-size:1.35rem; font-weight:700;}}
 .stat .l {{font-size:0.8rem; opacity:0.8;}}
 .icon {{display:inline-flex; align-items:center; justify-content:center; width:46px; height:46px;
        border-radius:14px; font-size:1.4rem; flex-shrink:0;}}
@@ -87,8 +88,8 @@ def css(t: dict) -> str:
 .row .meta {{color:{t['muted']}; font-size:0.8rem; margin-top:2px;}}
 .tag {{display:inline-block; border-radius:999px; padding:3px 10px; font-size:0.72rem; font-weight:600;}}
 .time {{font-weight:700; font-size:0.95rem; white-space:nowrap;}}
-.hero {{border-radius:22px; padding:20px 22px; margin-bottom:14px;}}
-.hero .big {{font-size:2.6rem; font-weight:800; line-height:1;}}
+.hero {{border-radius:20px; padding:14px 16px; margin-bottom:12px;}}
+.hero .big {{font-size:1.9rem; font-weight:800; line-height:1;}}
 .hero .label {{font-size:0.8rem; opacity:0.75;}}
 .inset {{background:{t['inset']}; color:{t['inset_text']}; border-radius:14px; padding:10px 12px;}}
 .muted {{color:{t['muted']}; font-size:0.85rem;}}
@@ -191,11 +192,14 @@ def top_priority(incidents: list[dict]):
     label, bg, fg = status_of(i)
     html(f"""
 <div class="hero" style="background:{bg}; color:{fg}">
-  <div class="big">{fmt_minutes(i.get('worst_case_minutes_left'))}</div>
-  <div class="label">worst case until unsafe</div>
-  <div style="margin-top:16px; font-size:1.4rem; font-weight:700">{i['truck_id']} · {label}</div>
-  <div style="margin-top:4px">{i.get('load', '')} · ${i.get('load_value_aud', 0):,} · {i.get('suburb', '')}</div>
-  <div class="inset" style="margin-top:14px">{i.get('default_action', '')}</div>
+  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px">
+    <div><div style="font-size:1.25rem; font-weight:700">{i['truck_id']} · {label}</div>
+         <div style="font-size:0.85rem; margin-top:2px">{i.get('load', '')} · ${i.get('load_value_aud', 0):,}
+           · {i.get('suburb', '')}</div></div>
+    <div style="text-align:right"><div class="big">{fmt_minutes(i.get('worst_case_minutes_left'))}</div>
+         <div class="label">until unsafe</div></div>
+  </div>
+  <div class="inset" style="margin-top:10px; font-size:0.9rem">{i.get('default_action', '')}</div>
 </div>""")
 
 
@@ -234,7 +238,7 @@ def fleet_map(incidents: list[dict]):
                       get_radius=1500, radius_min_pixels=6)
     view = pdk.ViewState(latitude=-37.95, longitude=144.62, zoom=8.3)
     st.pydeck_chart(pdk.Deck(layers=[layer], initial_view_state=view, map_style=T["map"]),
-                    use_container_width=True, height=330)
+                    use_container_width=True, height=MAP_HEIGHT)
 
 
 def precool(warnings: list[dict]):
@@ -293,20 +297,17 @@ def main():
         st.warning("Showing SAMPLE data: run `python -m core.ranker` to write data/incidents.json.")
 
     header(data, incidents)
-    left, middle, right = st.columns([1.05, 1.25, 1.7], gap="large")
+    left, middle, right = st.columns([1.15, 1.75, 1.6], gap="medium")
     with left:
         stats(data, incidents)
-    with middle:
         top_priority(incidents)
         precool(warnings)
+    with middle:
+        fleet_map(incidents)
     with right:
         action_list(incidents)
 
-    map_col, agent_col = st.columns([2.3, 1.7], gap="large")
-    with map_col:
-        fleet_map(incidents)
-    with agent_col:
-        agent_panel()
+    agent_panel()
 
 
 main()
