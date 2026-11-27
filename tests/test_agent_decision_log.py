@@ -88,3 +88,40 @@ def test_log_write_failure_does_not_break_investigate(monkeypatch):
         raise OSError("disk full")
     monkeypatch.setattr(dl, "append", full)
     assert d.investigate("T07")["mode"] == "llm"
+
+
+# ---- approvals ----
+
+def test_record_approval_appends_a_c7_copy_of_the_latest_decision(data):
+    d.investigate("T07")
+    (decision,) = dl.read()
+    rec = dl.record_approval("T07", True, now=datetime(2026, 11, 27, 10, 35, tzinfo=TZ))
+    first, second = dl.read()
+    assert first == decision  # the original line is never rewritten
+    assert list(second) == C7_KEYS and second == rec
+    assert second == {**decision, "approved": True, "timestamp": "2026-11-27T10:35:00+11:00"}
+    assert dl.latest_decisions()["T07"]["approved"] is True
+
+
+def test_reject_then_new_decision_resets_to_pending(data):
+    d.investigate("T07")
+    dl.record_approval("T07", False)
+    assert dl.latest_decisions()["T07"]["approved"] is False
+    write_incident(data, {**T07, "cause": "suspicious", "tier": 1})
+    d.investigate("T07")  # a new decision is pending again
+    latest = dl.latest_decisions()["T07"]
+    assert latest["cause"] == "suspicious" and latest["approved"] is None
+
+
+def test_approval_only_touches_that_truck(data):
+    d.investigate("T07")
+    dl.append({**dl.read()[0], "truck_id": "T03"})
+    dl.record_approval("T03", True)
+    latest = dl.latest_decisions()
+    assert latest["T03"]["approved"] is True and latest["T07"]["approved"] is None
+
+
+def test_approval_without_a_decision_is_an_error(data):
+    with pytest.raises(ValueError, match="T07"):
+        dl.record_approval("T07", True)
+    assert dl.read() == []
