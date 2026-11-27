@@ -10,6 +10,8 @@ import math
 from datetime import datetime
 from pathlib import Path
 
+import altair as alt
+import pandas as pd
 import pydeck as pdk
 import streamlit as st
 
@@ -206,6 +208,41 @@ def fleet_map(incidents: list[dict]):
                 'Hover a truck for details.</span>', unsafe_allow_html=True)
 
 
+def status_donut(incidents: list[dict]):
+    """Donut of incidents per status, in the same colours as the cards."""
+    counts: dict[tuple[str, str], int] = {}
+    for i in incidents:
+        counts[status_of(i)] = counts.get(status_of(i), 0) + 1
+    if not counts:
+        st.markdown('<div class="card muted">No incidents.</div>', unsafe_allow_html=True)
+        return
+    df = pd.DataFrame([{"status": label.title(), "count": n, "colour": colour}
+                       for (label, colour), n in counts.items()])
+    chart = alt.Chart(df).mark_arc(innerRadius=55, outerRadius=90, cornerRadius=4).encode(
+        theta="count:Q",
+        color=alt.Color("status:N", scale=alt.Scale(domain=list(df["status"]), range=list(df["colour"])),
+                        legend=alt.Legend(title=None, orient="right")),
+        tooltip=["status", "count"],
+    ).properties(height=210)
+    centre = alt.Chart(pd.DataFrame({"t": [str(len(incidents))]})).mark_text(
+        fontSize=28, fontWeight="bold", color="#1F2937").encode(text="t:N")
+    st.altair_chart(chart + centre, use_container_width=True)
+
+
+def precool_warnings(warnings: list[dict]):
+    if not warnings:
+        st.markdown('<div class="card muted">No planned outages ahead on active routes.</div>',
+                    unsafe_allow_html=True)
+    for w in warnings:
+        st.markdown(f"""
+<div class="card" style="border-left:5px solid {PRECOOL_BLUE}">
+  <span class="badge" style="background:{PRECOOL_BLUE}">PRE-COOL</span>
+  &nbsp;<b>{w.get('truck_id', '')}</b> enters a planned outage in <b>{w.get('suburb', '')}</b>
+  in {fmt_minutes(w.get('minutes_until_outage'))}, out of contact ~{fmt_minutes(w.get('outage_minutes'))}
+  <div style="margin-top:6px">→ {w.get('action', '')}</div>
+</div>""", unsafe_allow_html=True)
+
+
 @st.fragment(run_every=REFRESH_SECONDS)
 def dashboard():
     """Re-runs every REFRESH_SECONDS, so the page follows the simulator by itself."""
@@ -232,26 +269,19 @@ def dashboard():
     with left:
         st.markdown("#### Fleet map")
         fleet_map(incidents)
+        donut_col, warn_col = st.columns(2)
+        with donut_col:
+            st.markdown("#### Incidents by status")
+            status_donut(incidents)
+        with warn_col:
+            st.markdown("#### Planned outage warnings")
+            precool_warnings(warnings)
     with right:
         st.markdown("#### Ranked incidents")
         if not incidents:
             st.success("No trucks are dark.")
         for i in incidents:
             incident_card(i)
-
-    # Pre-cool warnings
-    st.markdown("#### Planned outage warnings")
-    if not warnings:
-        st.markdown('<div class="card muted">No planned outages ahead on active routes.</div>',
-                    unsafe_allow_html=True)
-    for w in warnings:
-        st.markdown(f"""
-<div class="card" style="border-left:5px solid {PRECOOL_BLUE}">
-  <span class="badge" style="background:{PRECOOL_BLUE}">PRE-COOL</span>
-  &nbsp;<b>{w.get('truck_id', '')}</b> enters a planned outage in <b>{w.get('suburb', '')}</b>
-  in {fmt_minutes(w.get('minutes_until_outage'))}, out of contact ~{fmt_minutes(w.get('outage_minutes'))}
-  <div style="margin-top:6px">→ {w.get('action', '')}</div>
-</div>""", unsafe_allow_html=True)
 
 
 def main():
