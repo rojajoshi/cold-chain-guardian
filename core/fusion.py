@@ -199,6 +199,20 @@ def load_trucks(demo: bool = False) -> list[dict]:
     return json.loads(fleet_file.read_text())
 
 
+def sim_time(trucks: list[dict]) -> datetime | None:
+    """Simulation clock from the trucks' "timestamp" (all trucks share one tick).
+
+    None if there is no usable timestamp, so fuse_fleet falls back to real time.
+    """
+    for t in trucks:
+        stamp = t.get("timestamp")
+        if stamp:
+            when = datetime.fromisoformat(stamp)
+            if when.tzinfo is not None:
+                return when
+    return None
+
+
 def main(argv: list[str] | None = None):
     p = argparse.ArgumentParser(description="Fuse tracker + driver phone + network into causes")
     p.add_argument("--demo", action="store_true",
@@ -206,7 +220,10 @@ def main(argv: list[str] | None = None):
     args = p.parse_args(argv)
 
     trucks = load_trucks(args.demo)
-    fused = fuse_fleet(trucks, load_routes())
+    now = sim_time(trucks)
+    print(f"Fusing at {'simulation' if now else 'real'} time "
+          f"{(now or datetime.now(TZ)):%Y-%m-%d %H:%M %Z}")
+    fused = fuse_fleet(trucks, load_routes(), now=now)
     write_fused(fused)
     for t in fused:
         s = t["signals"]

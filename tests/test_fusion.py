@@ -168,3 +168,16 @@ def test_fleet_state_is_used_when_present(monkeypatch, tmp_path):
     (tmp_path / "fleet_state.json").write_text('[{"truck_id": "S1"}]')
     monkeypatch.setattr(fusion, "DATA", tmp_path)
     assert fusion.load_trucks() == [{"truck_id": "S1"}]
+
+
+# ---- simulation time
+
+def test_sim_time_comes_from_the_trucks_timestamp():
+    trucks = [{"truck_id": "A", "timestamp": "2026-12-02T11:00:00+11:00"}]
+    assert fusion.sim_time(trucks) == datetime(2026, 12, 2, 11, 0,
+                                               tzinfo=ZoneInfo("Australia/Melbourne"))
+
+
+@pytest.mark.parametrize("trucks", [[], [{"truck_id": "A"}], [{"timestamp": "2026-12-02T11:00:00"}]])
+def test_no_usable_timestamp_means_real_time(trucks):
+    assert fusion.sim_time(trucks) is None
