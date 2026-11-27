@@ -3,58 +3,95 @@
 Run: python -m streamlit run dashboard/app.py
 Reads data/incidents.json (written by `python -m core.ranker`).
 If that file doesn't exist yet it shows data/sample_incidents.json with a warning.
+A toggle switches between the dark and light colour sets below.
 """
 import json
 import math
 from datetime import datetime
 from pathlib import Path
 
-import pandas as pd
+import pydeck as pdk
 import streamlit as st
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 
-# Per status: label, soft background, strong text colour, icon. Tier 0 overrides the cause.
+# Per status: label and icon. Tier 0 (already unsafe) overrides the cause.
 STATUS = {
-    "unsafe":          ("Already unsafe",  "#3A1D20", "#FF7A75", "🔥"),
-    "suspicious":      ("Suspicious",      "#2A2142", "#B9A2FF", "🕵️"),
-    "off_route":       ("Off route",       "#3A2618", "#FFA766", "🧭"),
-    "tracker_fault":   ("Tracker fault",   "#38301A", "#FFD25E", "📡"),
-    "patchy_coverage": ("Patchy coverage", "#16312E", "#5EDBC9", "📶"),
-    "no_coverage":     ("No coverage",     "#16312E", "#5EDBC9", "📶"),
-    "expected_gap":    ("Expected gap",    "#16312E", "#5EDBC9", "❄️"),
+    "unsafe":          ("Already unsafe",  "🔥"),
+    "suspicious":      ("Suspicious",      "🕵️"),
+    "off_route":       ("Off route",       "🧭"),
+    "tracker_fault":   ("Tracker fault",   "📡"),
+    "patchy_coverage": ("Patchy coverage", "📶"),
+    "no_coverage":     ("No coverage",     "📶"),
+    "expected_gap":    ("Expected gap",    "❄️"),
 }
-OTHER = ("Unknown", "#262A31", "#A7AFBA", "❔")
-INSET = "#23272F"     # boxes inside coloured cards
+OTHER = ("Unknown", "❔")
 LOAD_ICON = {"vaccines": "💉", "insulin": "💊", "seafood": "🐟", "dairy": "🥛", "produce": "🥬"}
 
-CSS = """
+# Colour sets. Each pair is (soft background, strong text colour).
+THEMES = {
+    "dark": {
+        "page": "#0F1115", "text": "#E8EAED", "muted": "#8B929C", "card": "#1A1D23",
+        "border": "#262A31", "line": "#2C3038", "inset": "#23272F", "inset_text": "#E8EAED",
+        "chip_text": "#C9CED6", "shadow": "rgba(0,0,0,0.25)", "map": "mapbox://styles/mapbox/dark-v9",
+        "status": {
+            "unsafe": ("#3A1D20", "#FF7A75"), "suspicious": ("#2A2142", "#B9A2FF"),
+            "off_route": ("#3A2618", "#FFA766"), "tracker_fault": ("#38301A", "#FFD25E"),
+            "teal": ("#16312E", "#5EDBC9"), "other": ("#262A31", "#A7AFBA"),
+        },
+        "stats": [("#38301A", "#FFD25E"), ("#3A1D20", "#FF7A75"), ("#3A2618", "#FFA766"), ("#1C3324", "#7FD69A")],
+        "precool": ("#18263D", "#8CB8FF"), "clear": ("#1C3324", "#7FD69A"), "agent": "#2A2142",
+    },
+    "light": {
+        "page": "#F7F5F2", "text": "#1F2328", "muted": "#8A8F98", "card": "#FFFFFF",
+        "border": "#EFEBE5", "line": "#ECE8E2", "inset": "#FFFFFF", "inset_text": "#1F2328",
+        "chip_text": "#4B5058", "shadow": "rgba(31,35,40,0.06)", "map": "mapbox://styles/mapbox/light-v9",
+        "status": {
+            "unsafe": ("#FDE2E1", "#D63F3A"), "suspicious": ("#EDE7FB", "#6D4BD8"),
+            "off_route": ("#FFE8D6", "#D9661F"), "tracker_fault": ("#FFF4CC", "#A67C00"),
+            "teal": ("#DDF3F0", "#1F8A7E"), "other": ("#EEF0F3", "#5B6573"),
+        },
+        "stats": [("#FFF4CC", "#7A5B00"), ("#FDE2E1", "#B3302B"), ("#FFE8D6", "#A8501A"), ("#DDEEDB", "#3E6B41")],
+        "precool": ("#E3EEFD", "#2F5BB7"), "clear": ("#DDEEDB", "#3E6B41"), "agent": "#EDE7FB",
+    },
+}
+TEAL_CAUSES = {"patchy_coverage", "no_coverage", "expected_gap"}
+T = THEMES["dark"]  # the active colour set, chosen in main()
+
+
+def css(t: dict) -> str:
+    return f"""
 <style>
-.block-container {padding-top: 2.4rem; max-width: 1400px;}
-.card {background:#1A1D23; border:1px solid #262A31; border-radius:22px; padding:18px 20px;
-       margin-bottom:14px; box-shadow:0 8px 24px rgba(0,0,0,0.25);}
-.section {display:flex; justify-content:space-between; align-items:baseline; margin:4px 2px 10px;}
-.section b {font-size:1.15rem;}
-.section span {color:#8B929C; font-size:0.8rem;}
-.hello {font-size:2.1rem; font-weight:700; line-height:1.15;}
-.sub {color:#8B929C; font-size:0.9rem; margin-top:4px;}
-.stat {border-radius:18px; padding:14px 16px; margin-bottom:12px;}
-.stat .n {font-size:1.6rem; font-weight:700;}
-.stat .l {font-size:0.8rem; opacity:0.8;}
-.icon {display:inline-flex; align-items:center; justify-content:center; width:46px; height:46px;
-       border-radius:14px; font-size:1.4rem; flex-shrink:0;}
-.row {display:flex; align-items:center; gap:14px; padding:10px 0; border-bottom:1px dashed #2C3038;}
-.row:last-child {border-bottom:none;}
-.row .main {flex:1; min-width:0;}
-.row .title {font-weight:600;}
-.row .meta {color:#8B929C; font-size:0.8rem; margin-top:2px;}
-.tag {display:inline-block; border-radius:999px; padding:3px 10px; font-size:0.72rem; font-weight:600;}
-.time {font-weight:700; font-size:0.95rem; white-space:nowrap;}
-.hero {border-radius:22px; padding:20px 22px; margin-bottom:14px;}
-.hero .big {font-size:2.6rem; font-weight:800; line-height:1;}
-.hero .label {font-size:0.8rem; opacity:0.75;}
-.muted {color:#8B929C; font-size:0.85rem;}
-[data-testid="stDeckGlJsonChart"] {border-radius:22px; overflow:hidden; border:1px solid #262A31;}
+.stApp {{background-color:{t['page']}; color:{t['text']};}}
+[data-testid="stHeader"] {{background:transparent;}}
+[data-testid="stMarkdownContainer"], [data-testid="stWidgetLabel"] p {{color:{t['text']};}}
+[data-testid="stTextInput"] input {{background:{t['card']}; color:{t['text']}; border-color:{t['border']};}}
+.block-container {{padding-top: 2.4rem; max-width: 1400px;}}
+.card {{background:{t['card']}; border:1px solid {t['border']}; border-radius:22px; padding:18px 20px;
+       margin-bottom:14px; box-shadow:0 8px 24px {t['shadow']};}}
+.section {{display:flex; justify-content:space-between; align-items:baseline; margin:4px 2px 10px;}}
+.section b {{font-size:1.15rem;}}
+.section span {{color:{t['muted']}; font-size:0.8rem;}}
+.hello {{font-size:2.1rem; font-weight:700; line-height:1.15;}}
+.sub {{color:{t['muted']}; font-size:0.9rem; margin-top:4px;}}
+.stat {{border-radius:18px; padding:14px 16px; margin-bottom:12px;}}
+.stat .n {{font-size:1.6rem; font-weight:700;}}
+.stat .l {{font-size:0.8rem; opacity:0.8;}}
+.icon {{display:inline-flex; align-items:center; justify-content:center; width:46px; height:46px;
+       border-radius:14px; font-size:1.4rem; flex-shrink:0;}}
+.row {{display:flex; align-items:center; gap:14px; padding:10px 0; border-bottom:1px dashed {t['line']};}}
+.row:last-child {{border-bottom:none;}}
+.row .main {{flex:1; min-width:0;}}
+.row .title {{font-weight:600;}}
+.row .meta {{color:{t['muted']}; font-size:0.8rem; margin-top:2px;}}
+.tag {{display:inline-block; border-radius:999px; padding:3px 10px; font-size:0.72rem; font-weight:600;}}
+.time {{font-weight:700; font-size:0.95rem; white-space:nowrap;}}
+.hero {{border-radius:22px; padding:20px 22px; margin-bottom:14px;}}
+.hero .big {{font-size:2.6rem; font-weight:800; line-height:1;}}
+.hero .label {{font-size:0.8rem; opacity:0.75;}}
+.inset {{background:{t['inset']}; color:{t['inset_text']}; border-radius:14px; padding:10px 12px;}}
+.muted {{color:{t['muted']}; font-size:0.85rem;}}
+[data-testid="stDeckGlJsonChart"] {{border-radius:22px; overflow:hidden; border:1px solid {t['border']};}}
 </style>
 """
 
@@ -68,8 +105,12 @@ def load_incidents() -> tuple[dict, bool]:
 
 
 def status_of(incident: dict) -> tuple[str, str, str, str]:
+    """(label, background, text colour, icon) in the active colour set."""
     key = "unsafe" if incident.get("tier") == 0 else incident.get("cause", "")
-    return STATUS.get(key, OTHER)
+    label, icon = STATUS.get(key, OTHER)
+    colour_key = "teal" if key in TEAL_CAUSES else key if key in T["status"] else "other"
+    bg, fg = T["status"][colour_key]
+    return label, bg, fg, icon
 
 
 def load_icon(load: str) -> str:
@@ -96,6 +137,11 @@ def sim_time(data: dict, incidents: list[dict]) -> datetime | None:
         return None
 
 
+def rgb(hex_colour: str) -> list[int]:
+    h = hex_colour.lstrip("#")
+    return [int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)]
+
+
 def section(title: str, note: str = ""):
     st.markdown(f'<div class="section"><b>{title}</b><span>{note}</span></div>', unsafe_allow_html=True)
 
@@ -112,17 +158,18 @@ def greeting(data: dict, incidents: list[dict]):
     html(f'<div class="hello">Cold-Chain<br>Guardian 🧊</div><div class="sub">{when} (sim time)</div>')
     st.write("")
     st.button("↻  Refresh", type="primary", use_container_width=True)
+    st.toggle("🌙 Dark mode", value=True, key="dark_mode")
 
     value = sum(i.get("load_value_aud", 0) for i in incidents)
     urgent = sum(1 for i in incidents if (i.get("worst_case_minutes_left") or 1e9) <= 60)
     stats = [
-        ("🚚", str(len(incidents)), "trucks dark", "#38301A", "#FFD25E"),
-        ("⏱️", str(urgent), "under 1 hour", "#3A1D20", "#FF7A75"),
-        ("💰", f"${value / 1000:,.0f}k", "value at risk", "#3A2618", "#FFA766"),
-        ("🛡️", f"${data.get('dollars_saved_aud', 0) / 1000:,.0f}k", "loads protected", "#1C3324", "#7FD69A"),
+        ("🚚", str(len(incidents)), "trucks dark"),
+        ("⏱️", str(urgent), "under 1 hour"),
+        ("💰", f"${value / 1000:,.0f}k", "value at risk"),
+        ("🛡️", f"${data.get('dollars_saved_aud', 0) / 1000:,.0f}k", "loads protected"),
     ]
     a, b = st.columns(2)
-    for n, (icon, num, label, bg, fg) in enumerate(stats):
+    for n, ((icon, num, label), (bg, fg)) in enumerate(zip(stats, T["stats"])):
         (a if n % 2 == 0 else b).markdown(
             f'<div class="stat" style="background:{bg}; color:{fg}"><div>{icon}</div>'
             f'<div class="n">{num}</div><div class="l">{label}</div></div>', unsafe_allow_html=True)
@@ -131,7 +178,8 @@ def greeting(data: dict, incidents: list[dict]):
 def top_priority(incidents: list[dict]):
     section("Top priority", "handle this first")
     if not incidents:
-        html('<div class="hero" style="background:#1C3324; color:#7FD69A">'
+        bg, fg = T["clear"]
+        html(f'<div class="hero" style="background:{bg}; color:{fg}">'
              '<div class="big">All clear ✨</div><div class="label">No trucks are dark.</div></div>')
         return
     i = incidents[0]
@@ -139,14 +187,13 @@ def top_priority(incidents: list[dict]):
     html(f"""
 <div class="hero" style="background:{bg}; color:{fg}">
   <div style="display:flex; justify-content:space-between; align-items:flex-start">
-    <div class="icon" style="background:{INSET}">{load_icon(i.get('load'))}</div>
+    <div class="icon" style="background:{T['inset']}">{load_icon(i.get('load'))}</div>
     <div style="text-align:right"><div class="big">{fmt_minutes(i.get('worst_case_minutes_left'))}</div>
          <div class="label">worst case until unsafe</div></div>
   </div>
   <div style="margin-top:18px; font-size:1.4rem; font-weight:700">{i['truck_id']} · {label} {icon}</div>
   <div style="margin-top:4px">{i.get('load', '')} · ${i.get('load_value_aud', 0):,} · {i.get('suburb', '')}</div>
-  <div style="margin-top:14px; background:{INSET}; color:#E8EAED; border-radius:14px; padding:10px 12px">
-    👉 {i.get('default_action', '')}</div>
+  <div class="inset" style="margin-top:14px">👉 {i.get('default_action', '')}</div>
 </div>""")
 
 
@@ -176,31 +223,34 @@ def action_list(incidents: list[dict]):
 
 def fleet_map(incidents: list[dict]):
     section("Where they are", "colour = status")
-    points = [{"lat": i["lat"], "lng": i["lng"], "color": status_of(i)[2]}
+    points = [{"lat": i["lat"], "lng": i["lng"], "color": rgb(status_of(i)[2])}
               for i in incidents if i.get("lat") is not None and i.get("lng") is not None]
-    if points:
-        st.map(pd.DataFrame(points), latitude="lat", longitude="lng",
-               color="color", size=1500, zoom=8, use_container_width=True, height=330)
-    else:
+    if not points:
         html('<div class="card muted">No truck positions in this data.</div>')
+        return
+    layer = pdk.Layer("ScatterplotLayer", points, get_position=["lng", "lat"], get_fill_color="color",
+                      get_radius=1500, radius_min_pixels=6)
+    view = pdk.ViewState(latitude=-37.95, longitude=144.62, zoom=8.3)
+    st.pydeck_chart(pdk.Deck(layers=[layer], initial_view_state=view, map_style=T["map"]),
+                    use_container_width=True, height=330)
 
 
 def precool(warnings: list[dict]):
     section("Pre-cool alerts", "planned outages ahead")
+    bg, fg = T["precool"]
     if not warnings:
-        html('<div class="hero" style="background:#18263D; color:#8CB8FF">'
+        html(f'<div class="hero" style="background:{bg}; color:{fg}">'
              '<div style="font-size:1.6rem">❄️</div>'
              '<div style="font-weight:700; margin-top:6px">No planned outages ahead</div>'
              '<div class="label">Trucks heading into one will show up here.</div></div>')
     for w in warnings:
         html(f"""
-<div class="hero" style="background:#18263D; color:#8CB8FF">
+<div class="hero" style="background:{bg}; color:{fg}">
   <div style="font-size:1.6rem">❄️</div>
   <div style="font-weight:700; margin-top:6px">{w.get('truck_id', '')} → {w.get('suburb', '')}
     in {fmt_minutes(w.get('minutes_until_outage'))}</div>
   <div class="label">Out of contact ~{fmt_minutes(w.get('outage_minutes'))}</div>
-  <div style="margin-top:12px; background:{INSET}; color:#E8EAED; border-radius:14px; padding:10px 12px">
-    👉 {w.get('action', '')}</div>
+  <div class="inset" style="margin-top:12px">👉 {w.get('action', '')}</div>
 </div>""")
 
 
@@ -213,12 +263,12 @@ def agent_panel():
     section("Network Detective 🤖", "AI agent · coming soon")
     examples = ["Why is T03 offline?", "Which trucks hit a planned outage today?",
                 "What if T07 stays dark another hour?"]
-    chips = "".join(f'<span class="tag" style="background:{INSET}; color:#C9CED6; '
-                    f'margin:0 6px 6px 0">💬 {q}</span>' for q in examples)
+    chips = "".join(f'<span class="tag" style="background:{T["inset"]}; color:{T["chip_text"]}; '
+                    f'border:1px solid {T["border"]}; margin:0 6px 6px 0">💬 {q}</span>' for q in examples)
     html(f"""
 <div class="card">
   <div class="row" style="border-bottom:none; padding-top:0">
-    <div class="icon" style="background:#2A2142">🤖</div>
+    <div class="icon" style="background:{T['agent']}">🤖</div>
     <div class="main"><div class="title">Ask about any truck</div>
       <div class="meta">The agent explains each decision in plain English and answers
       questions about the fleet.</div></div>
@@ -230,8 +280,11 @@ def agent_panel():
 
 
 def main():
+    global T
     st.set_page_config(page_title="Cold-Chain Guardian", page_icon="🧊", layout="wide")
-    html(CSS)
+    # The toggle (in the left column) stores its value here; read it before drawing anything.
+    T = THEMES["dark" if st.session_state.get("dark_mode", True) else "light"]
+    html(css(T))
 
     data, is_sample = load_incidents()
     incidents = data.get("incidents", [])
