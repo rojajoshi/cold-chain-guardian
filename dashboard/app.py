@@ -203,6 +203,31 @@ def precool(warnings: list[dict]):
 </div>""")
 
 
+def agent_panel():
+    """Placeholder for the AI agent (Network Detective, Roja's part).
+
+    To wire it in: replace the disabled input with st.chat_input(...) and send
+    the question plus data/incidents.json to the agent in agent/detective.py.
+    """
+    section("Network Detective 🤖", "AI agent · coming soon")
+    examples = ["Why is T03 offline?", "Which trucks hit a planned outage today?",
+                "What if T07 stays dark another hour?"]
+    chips = "".join(f'<span class="tag" style="background:{INSET}; color:#C9CED6; '
+                    f'margin:0 6px 6px 0">💬 {q}</span>' for q in examples)
+    html(f"""
+<div class="card">
+  <div class="row" style="border-bottom:none; padding-top:0">
+    <div class="icon" style="background:#2A2142">🤖</div>
+    <div class="main"><div class="title">Ask about any truck</div>
+      <div class="meta">The agent explains each decision in plain English and answers
+      questions about the fleet.</div></div>
+  </div>
+  <div style="margin-top:6px">{chips}</div>
+</div>""")
+    st.text_input("Ask the agent", placeholder="Agent not connected yet…",
+                  disabled=True, label_visibility="collapsed")
+
+
 def main():
     st.set_page_config(page_title="Cold-Chain Guardian", page_icon="🧊", layout="wide")
     html(CSS)
@@ -222,7 +247,11 @@ def main():
     with right:
         action_list(incidents)
 
-    fleet_map(incidents)
+    map_col, agent_col = st.columns([2.3, 1.7], gap="large")
+    with map_col:
+        fleet_map(incidents)
+    with agent_col:
+        agent_panel()
 
 
 main()
