@@ -17,6 +17,9 @@ T07 = {"rank": 2, "truck_id": "T07", "tier": 2, "cause": "off_route", "score": 2
        "last_temp_c": 4.1, "t_min_c": 2, "t_max_c": 8, "spoilage_risk_aud": 12600,
        "security_risk_aud": 12600, "tracker_status": "dark",
        "signals": {"tracker": "dark", "driver_phone": "off_route", "network": "healthy"}}
+ROUTES = [{"route_id": "R_GEELONG", "circles": [
+    {"lat": -37.8136, "lng": 144.9631, "radius_m": 2000, "suburb": "Melbourne"},
+    {"lat": -37.865, "lng": 144.83, "radius_m": 2000, "suburb": "Altona North"}]}]
 DEPOTS = [{"depot_id": "D_LAVERTON", "name": "Laverton North cold store", "lat": -37.83, "lng": 144.79}]
 
 GOOD_REPLY = json.dumps({
@@ -31,6 +34,8 @@ def fresh(tmp_path, monkeypatch):
     d.clear_cache()
     monkeypatch.setattr(tools, "DATA", tmp_path)
     (tmp_path / "depots.json").write_text(json.dumps(DEPOTS))
+    (tmp_path / "routes.json").write_text(json.dumps(ROUTES))
+    monkeypatch.setattr(d, "_sleep", lambda s: None)
     write_incident(tmp_path, T07)
     return tmp_path
 
@@ -43,17 +48,21 @@ def write_incident(path, *trucks):
 
 @pytest.fixture
 def llm(monkeypatch):
-    """Fake Gemini: calls the named tools (like automatic function calling) then replies."""
+    """Fake Gemini (replaces one _generate request): calls the named tools, like
+    automatic function calling, then replies."""
     calls = []
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MODEL", "main-model")
+    monkeypatch.delenv("LLM_FALLBACK_MODEL", raising=False)
 
     def setup(reply=GOOD_REPLY, use_tools=(("nearest_depot", {"truck_id": "T07"}),)):
-        def fake(system, prompt, fns):
+        def fake(model, system, prompt, fns):
             by_name = {f.__name__: f for f in fns}
             for name, args in use_tools:
                 by_name[name](**args)
             calls.append(prompt)
             return reply
-        monkeypatch.setattr(d, "_call_llm", fake)
+        monkeypatch.setattr(d, "_generate", fake)
         return calls
     return setup
 
@@ -70,11 +79,11 @@ def test_investigate_uses_tools_and_returns_evidence(llm):
     assert "+61400002001" not in json.dumps(r["evidence"])
 
 
-def test_invented_number_is_rejected(llm):
+def test_invented_number_falls_back_to_offline(llm):
     llm(reply=json.dumps({"explanation": "About 2 hours 10 minutes until unsafe.",
                           "recommended_action": "Call driver", "confidence": "high"}))
-    with pytest.raises(ValueError, match="not in any tool result"):
-        d.investigate("T07")
+    r = d.investigate("T07")
+    assert r["mode"] == "offline" and "not in any tool result" in r["offline_reason"]
 
 
 @pytest.mark.parametrize("text, bad", [
@@ -86,10 +95,9 @@ def test_number_guard(text, bad):
     assert d.unsupported_numbers(text, evidence) == bad
 
 
-def test_bad_json_reply_is_rejected(llm):
+def test_bad_json_reply_falls_back_to_offline(llm):
     llm(reply="I think the truck is off route.")
-    with pytest.raises(ValueError):
-        d.investigate("T07")
+    assert d.investigate("T07")["mode"] == "offline"
 
 
 # ---- re-investigation rule ----
@@ -123,10 +131,10 @@ def test_cause_tier_or_time_band_change_reinvestigates(llm, fresh, change):
     assert len(calls) == 2
 
 
-def test_unknown_truck_raises_lookup_error(llm):
-    llm()
-    with pytest.raises(LookupError):
-        d.investigate("T99")
+def test_unknown_truck_gives_offline_note_not_a_crash(llm):
+    calls = llm()
+    r = d.investigate("T99")
+    assert r["mode"] == "offline" and "no data for T99" in r["explanation"] and calls == []
 
 
 # ---- chat ----
@@ -179,3 +187,112 @@ def test_band_wording_passes_number_guard(llm, fresh):
                           "recommended_action": "Call the driver now", "confidence": "high"}),
         use_tools=())
     assert d.investigate("T07")["mode"] == "llm"
+
+
+# ---- fallback: retry, fallback model, offline template ----
+
+class FakeAPIError(Exception):
+    def __init__(self, code):
+        super().__init__(f"{code} error")
+        self.code = code
+
+
+@pytest.fixture
+def gemini(monkeypatch):
+    """Scripted _generate: each item is an error code (raised) or a reply (returned)."""
+    log = {"models": [], "sleeps": []}
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MODEL", "main-model")
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "backup-model")
+    monkeypatch.setattr(d, "_sleep", lambda s: log["sleeps"].append(s))
+
+    def setup(*script):
+        steps = list(script)
+
+        def fake(model, system, prompt, fns):
+            log["models"].append(model)
+            {f.__name__: f for f in fns}["nearest_depot"](truck_id="T07")
+            step = steps.pop(0)
+            if isinstance(step, int):
+                raise FakeAPIError(step)
+            return step
+        monkeypatch.setattr(d, "_generate", fake)
+        return log
+    return setup
+
+
+def test_503_is_retried_once_after_2_seconds(gemini):
+    log = gemini(503, GOOD_REPLY)
+    r = d.investigate("T07")
+    assert r["mode"] == "llm"
+    assert log["models"] == ["main-model", "main-model"] and log["sleeps"] == [2]
+    # the failed attempt's tool calls are not kept as evidence
+    assert [e["tool"] for e in r["evidence"]] == ["get_truck", "nearest_depot"]
+
+
+def test_fallback_model_after_main_model_fails_twice(gemini):
+    log = gemini(503, 429, GOOD_REPLY)
+    assert d.investigate("T07")["mode"] == "llm"
+    assert log["models"] == ["main-model", "main-model", "backup-model"]
+
+
+def test_other_errors_are_not_retried_on_the_same_model(gemini):
+    log = gemini(400, GOOD_REPLY)
+    assert d.investigate("T07")["mode"] == "llm"
+    assert log["models"] == ["main-model", "backup-model"] and log["sleeps"] == []
+
+
+def test_everything_fails_gives_offline_template(gemini):
+    log = gemini(429, 429, 503, 503)
+    r = d.investigate("T07")
+    assert log["models"] == ["main-model"] * 2 + ["backup-model"] * 2 and log["sleeps"] == [2, 2]
+    assert r["mode"] == "offline" and "FakeAPIError" in r["offline_reason"]
+    assert r["explanation"].startswith("Offline mode: T07's tracker is dark near Altona North")
+    assert "off route" in r["explanation"] and "more than 60 minutes" in r["explanation"]
+    assert r["recommended_action"] == T07["default_action"]
+    assert r["worst_case_minutes_left"] == 74.9  # countdown still there
+
+
+def test_no_key_goes_straight_to_offline(gemini, monkeypatch):
+    log = gemini(GOOD_REPLY)
+    monkeypatch.delenv("LLM_API_KEY")
+    r = d.investigate("T07")
+    assert r["mode"] == "offline" and r["offline_reason"] == "no LLM_API_KEY" and log["models"] == []
+
+
+def test_use_llm_false_never_calls_the_llm(gemini):
+    log = gemini(GOOD_REPLY)
+    assert d.investigate("T07", use_llm=False)["mode"] == "offline"
+    assert d.ask("Why is T07 first?", use_llm=False).startswith("Offline mode: T07")
+    assert log["models"] == []
+
+
+def test_offline_result_kept_then_llm_retried_later(gemini, monkeypatch):
+    log = gemini(400, 400, GOOD_REPLY)
+    assert d.investigate("T07")["mode"] == "offline"
+    assert d.investigate("T07")["cached"] is True and len(log["models"]) == 2  # no new call
+    monkeypatch.setattr(d, "OFFLINE_RETRY_S", 0)
+    assert d.investigate("T07")["mode"] == "llm"
+
+
+def test_online_truck_needs_no_llm(gemini, fresh):
+    log = gemini(GOOD_REPLY)
+    write_incident(fresh)  # nothing in incidents
+    (fresh / "fused_state.json").write_text(json.dumps([{"truck_id": "T01", "tracker_status": "online",
+                                                         "cause": None}]))
+    r = d.investigate("T01")
+    assert "online" in r["explanation"] and log["models"] == []
+
+
+def test_ask_falls_back_to_top_incidents(gemini):
+    gemini(503, 503, 503, 503)
+    answer = d.ask("Which trucks need attention?")
+    assert answer == ("Offline mode: the agent can't reach the LLM. Top incidents: "
+                      "#2 T07 (off_route): Call driver now, prepare reroute to nearest depot.")
+
+
+def test_template_bands_match_time_left():
+    t = {**T07, "worst_case_minutes_left": 25}
+    assert "under 30 minutes" in d.offline_investigation("T07", t, "test")["explanation"]
+    t = {**T07, "worst_case_minutes_left": None}
+    assert "can't pass its limit" in d.offline_investigation("T07", t, "test")["explanation"]

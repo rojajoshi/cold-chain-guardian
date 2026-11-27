@@ -14,19 +14,31 @@ to the LLM again only when its cause or tier changes, or its worst-case time
 left crosses 60 or 30 min. Otherwise the last explanation is kept, and only the
 countdown numbers (time left, $ at risk) are refreshed from the risk model.
 ask() always calls the LLM.
+
+Fallback: LLM_MODEL, then LLM_FALLBACK_MODEL (each retried once after 2 s on
+503/429), then an offline template built from the truck's own fields and
+marked "offline mode", so the demo never breaks.
 """
 import json
+import logging
 import os
 import re
+import time
 
 from dotenv import load_dotenv
 
 from agent import tools
 
 load_dotenv()
+log = logging.getLogger(__name__)
+_sleep = time.sleep  # patched in tests
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-3.6-flash"
 MAX_TOOL_CALLS = 6
+RETRY_STATUS = (429, 503)  # retried once per model
+RETRY_DELAY_S = 2
+REQUEST_TIMEOUT_MS = 60_000
+OFFLINE_RETRY_S = 60  # an offline result is kept this long before trying the LLM again
 TIME_BANDS = (60, 30)  # re-investigate when time left crosses these (minutes)
 BAND_WORDS = {str(b) for b in TIME_BANDS}  # "under 30 minutes" is allowed in explanations
 CONFIDENCE = ("high", "medium", "low")
@@ -71,20 +83,23 @@ def model_name() -> str:
     return (os.getenv("LLM_MODEL") or "").strip() or DEFAULT_MODEL
 
 
-def _call_llm(system: str, prompt: str, fns: list) -> str:
+def fallback_model() -> str | None:
+    """Optional second model (LLM_FALLBACK_MODEL) tried before the offline template."""
+    return (os.getenv("LLM_FALLBACK_MODEL") or "").strip() or None
+
+
+def _generate(model: str, system: str, prompt: str, fns: list) -> str:
     """One Gemini request with automatic function calling over fns. Returns the reply text.
 
-    Raises on anything that goes wrong (no key, 429, network, empty reply).
+    The SDK's own retries are off so our retry rule (in _call_llm) is the only one.
     """
     from google import genai  # noqa: PLC0415 - only needed when the LLM is used
     from google.genai import types  # noqa: PLC0415
 
-    key = api_key()
-    if not key:
-        raise RuntimeError("LLM_API_KEY is not set")
-    client = genai.Client(api_key=key)
+    client = genai.Client(api_key=api_key(), http_options=types.HttpOptions(
+        timeout=REQUEST_TIMEOUT_MS, retry_options=types.HttpRetryOptions(attempts=1)))
     resp = client.models.generate_content(
-        model=model_name(), contents=prompt,
+        model=model, contents=prompt,
         config=types.GenerateContentConfig(
             system_instruction=system, tools=fns, temperature=0.2,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(
@@ -92,6 +107,37 @@ def _call_llm(system: str, prompt: str, fns: list) -> str:
     if not resp.text:
         raise RuntimeError("LLM returned no text")
     return resp.text
+
+
+def _retryable(err: Exception) -> bool:
+    return getattr(err, "code", None) in RETRY_STATUS
+
+
+def _call_llm(system: str, prompt: str, evidence: list) -> str:
+    """Ask the LLM, recording every tool call it makes into evidence.
+
+    LLM_MODEL first, then LLM_FALLBACK_MODEL. Each model gets one retry after
+    RETRY_DELAY_S on 503/429. Raises the last error if every attempt fails, so
+    the caller can switch to the offline template.
+    """
+    if not api_key():
+        raise RuntimeError("LLM_API_KEY is not set")
+    models = [m for m in dict.fromkeys([model_name(), fallback_model()]) if m]
+    base = list(evidence)
+    last: Exception | None = None
+    for model in models:
+        for attempt in (1, 2):
+            evidence[:] = base  # drop tool calls from a failed attempt
+            try:
+                return _generate(model, system, prompt, _recording(evidence))
+            except Exception as e:  # noqa: BLE001 - any failure moves us down the chain
+                last = e
+                log.warning("LLM %s attempt %d failed: %s", model, attempt, str(e)[:200])
+                if attempt == 1 and _retryable(e):
+                    _sleep(RETRY_DELAY_S)
+                    continue
+                break
+    raise last
 
 
 def _recording(evidence: list) -> list:
@@ -155,7 +201,7 @@ def cache_key(truck: dict) -> tuple:
 def _llm_investigation(truck_id: str, truck: dict) -> dict:
     evidence = [{"tool": "get_truck", "args": {"truck_id": truck_id}, "result": truck}]
     prompt = INVESTIGATE_PROMPT.format(truck_id=truck_id, truck=json.dumps(truck))
-    reply = _parse_json(_call_llm(SYSTEM_PROMPT, prompt, _recording(evidence)))
+    reply = _parse_json(_call_llm(SYSTEM_PROMPT, prompt, evidence))
     explanation = str(reply.get("explanation", "")).strip()
     action = str(reply.get("recommended_action", "")).strip()
     if not explanation or not action:
@@ -170,22 +216,77 @@ def _llm_investigation(truck_id: str, truck: dict) -> dict:
             "evidence": evidence, "mode": "llm"}
 
 
-def investigate(truck_id: str) -> dict:
+# ---------------------------------------------------------------- offline template
+
+CAUSE_TEXT = {
+    "tracker_fault": "the tracker has probably failed: the driver's phone is still on route and the network is healthy",
+    "patchy_coverage": "this looks like patchy coverage: the driver's phone is on route but the network there is not fully healthy",
+    "off_route": "the truck looks off route: the driver's phone is outside the planned route area",
+    "suspicious": "this is suspicious: the tracker and the driver's phone are both silent while the network is healthy",
+    "no_coverage": "this is most likely no coverage: there is a network outage where the truck was last seen",
+    "expected_gap": "this is an expected gap: the truck is inside a planned outage the planner flagged, and it was pre-cooled",
+}
+BAND_TEXT = ("more than 60 minutes", "under 60 minutes", "under 30 minutes")
+
+
+def offline_investigation(truck_id: str, truck: dict, reason: str) -> dict:
+    """Rule-based explanation from the truck's own fields, so the demo never breaks."""
+    cause = truck.get("cause")
+    s = truck.get("signals") or {}
+    left = truck.get("worst_case_minutes_left")
+    if "error" in truck:
+        explanation = f"Offline mode: no data for {truck_id} ({truck['error']})."
+    elif not cause:
+        explanation = f"Offline mode: {truck_id}'s tracker is online, so there is nothing to investigate."
+    else:
+        safe = ("the load can't pass its limit at this outside temperature" if left is None
+                else f"worst-case time before the load passes its limit is {BAND_TEXT[time_band(left)]}")
+        explanation = (f"Offline mode: {truck_id}'s tracker is dark near {truck.get('suburb', 'its last position')}, "
+                       f"and {CAUSE_TEXT.get(cause, cause)}. Signals: phone {s.get('driver_phone', 'unknown')}, "
+                       f"network {s.get('network', 'unknown')}; {safe}.")
+    return {"truck_id": truck_id, "cause": cause, "explanation": explanation,
+            "recommended_action": truck.get("default_action") or "No action needed",
+            "confidence": "medium" if cause else "high",
+            "evidence": [{"tool": "get_truck", "args": {"truck_id": truck_id}, "result": truck}],
+            "mode": "offline", "offline_reason": reason}
+
+
+# ---------------------------------------------------------------- investigate
+
+def investigate(truck_id: str, use_llm: bool = True) -> dict:
     """Explain one truck's incident and recommend an action (for a human to approve).
 
     Sent to the LLM only when cause, tier or time band changed since the last
     investigation; otherwise the last explanation is returned with fresh numbers.
+    No key, use_llm=False, or any LLM failure (after retries and the fallback
+    model) gives the offline template instead. An offline result is kept for
+    OFFLINE_RETRY_S before the LLM is tried again for that truck.
     """
     truck = tools.get_truck(truck_id)
-    if "error" in truck:
-        raise LookupError(truck["error"])
+    if "error" in truck or not truck.get("cause"):
+        return dict(offline_investigation(truck_id, truck, "nothing to investigate"), cached=False)
     key = cache_key(truck)
     cached = _cache.get(truck_id)
+    keep = False
     if cached and cached["key"] == key:
+        was_llm = cached["result"]["mode"] == "llm"
+        recent = time.monotonic() - cached["at"] < OFFLINE_RETRY_S
+        keep = was_llm or not use_llm or recent
+    if keep:
         result = dict(cached["result"], cached=True)
     else:
-        result = dict(_llm_investigation(truck_id, truck), cached=False)
-        _cache[truck_id] = {"key": key, "result": result}
+        if not use_llm:
+            result = offline_investigation(truck_id, truck, "LLM turned off (--no-llm)")
+        elif not api_key():
+            result = offline_investigation(truck_id, truck, "no LLM_API_KEY")
+        else:
+            try:
+                result = _llm_investigation(truck_id, truck)
+            except Exception as e:  # noqa: BLE001 - 429, 503, bad reply, invented number...
+                log.warning("Investigation of %s fell back to offline mode: %s", truck_id, str(e)[:200])
+                result = offline_investigation(truck_id, truck, f"{type(e).__name__}: {str(e)[:200]}")
+        result = dict(result, cached=False)
+        _cache[truck_id] = {"key": key, "result": result, "at": time.monotonic()}
     result.update({f: truck.get(f) for f in LIVE_FIELDS if f in truck})  # countdown stays live
     return result
 
@@ -202,12 +303,32 @@ Use the tools to look up what you need (get_incidents is a good start), then ans
 most 4 short sentences."""
 
 
-def ask(question: str) -> str:
-    """Answer an ops question for the dashboard chat. Always calls the LLM."""
+def offline_answer(question: str, reason: str) -> str:
+    """Rule-based chat answer: the asked-about truck if one is named, else the top incidents."""
+    named = re.findall(r"\bT\d{2}\b", question.upper())
+    if named:
+        return " ".join(offline_investigation(t, tools.get_truck(t), reason)["explanation"]
+                        for t in dict.fromkeys(named))
+    data = tools.get_incidents()
+    if "error" in data:
+        return f"Offline mode: {data['error']}."
+    top = [f"#{i['rank']} {i['truck_id']} ({i['cause']}): {i['default_action']}"
+           for i in data["incidents"][:3]]
+    return "Offline mode: the agent can't reach the LLM. Top incidents: " + "; ".join(top) + "."
+
+
+def ask(question: str, use_llm: bool = True) -> str:
+    """Answer an ops question for the dashboard chat. Always calls the LLM when it can;
+    otherwise (no key, use_llm=False, any failure) gives an offline answer."""
+    if not use_llm or not api_key():
+        return offline_answer(question, "LLM off")
     evidence: list = []
-    answer = _call_llm(SYSTEM_PROMPT, ASK_PROMPT.format(question=question),
-                       _recording(evidence)).strip()
-    bad = unsupported_numbers(answer, evidence + [{"question": question}])
-    if bad:
-        raise ValueError(f"LLM used numbers not in any tool result: {sorted(bad)}")
-    return answer
+    try:
+        answer = _call_llm(SYSTEM_PROMPT, ASK_PROMPT.format(question=question), evidence).strip()
+        bad = unsupported_numbers(answer, evidence + [{"question": question}])
+        if bad:
+            raise ValueError(f"LLM used numbers not in any tool result: {sorted(bad)}")
+        return answer
+    except Exception as e:  # noqa: BLE001
+        log.warning("Chat answer fell back to offline mode: %s", str(e)[:200])
+        return offline_answer(question, str(e))
