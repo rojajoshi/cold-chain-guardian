@@ -310,8 +310,6 @@ Set by the cause from the decision logic (rule-based to start, learnable later):
 | Off route | Medium | Breakdown is possible |
 | Suspicious (both dark) | High | Unknown — assume the worst |
 
-> These are assumptions to tune with the simulator, not real-world rates.
-
 ### 2. Worst case: how fast the load warms if the fridge has failed
 
 Newton's law of cooling — the inside temperature drifts towards the outside temperature:
@@ -437,12 +435,7 @@ The sandbox uses mock scenarios, so some things work differently from production
 | `+61400002002` | `PARTIAL` | Driver at the edge of the route |
 | `+61400004224` | `422 UNABLE_TO_LOCATE` | Driver unreachable (Truck 09, Footscray trucks) |
 
-### ✅ Verified in sandbox
-
-- [x] **Trigger numbers:** results are scripted by test number (table above).
-- [x] **"Unable to locate" response:** `422 UNABLE_TO_LOCATE` = unreachable.
-- [x] **Minimum circle radius:** 1000 m, centre in Australia.
-- [x] **Planned outages:** include `start_timestamp`, `end_timestamp`, `duration`, root cause, and 4G/5G, split into `near_future` and `far_future`.
+**Route model**
 
 ```
 Depot ●──(○)──(○)──(○)──(○)──● Customer
@@ -473,16 +466,28 @@ This shows the system working in **changing conditions**, not just a static demo
 
 ## Impact
 
-All figures below are **assumptions for illustration**, to be replaced with simulation results or sourced numbers before submission.
+### Why it matters
 
-| Metric | Without Guardian | With Guardian |
+| | Figure | Source |
 |---|---|---|
-| Time to find the cause of a silent truck | *Assumed* 30–60 min of phone calls | Under 1 min (simulated) |
-| Loads lost per 100 silent-truck incidents | Baseline | Fewer, because the worst cases are handled first and planned gaps are pre-cooled |
-| False alarms sent to drivers | Every outage = a call | Current and planned outages auto-filtered |
-| Ops effort | Manual checking per truck | One ranked list, agent does first response |
+| Food wasted in Australia's cold food chain | **A$3.8 billion a year** | [Dept of Agriculture & Refrigerants Australia, 2020](https://www.agriculture.gov.au/sites/default/files/documents/study-of-waste-in-cold-food-chain-and-opportunities-improvement.pdf) |
+| Where it goes wrong | Damage is **more likely in transport and handling** than in storage | Same study |
+| What the study recommends | **Refrigerated transport monitoring** to track the vehicle fleet | Same study |
+| Food lost globally to poor refrigeration | **526 million tonnes a year** (12% of global production) | [UNEP & FAO, 2022](https://www.unep.org/news-and-stories/press-release/amid-food-and-climate-crises-investing-sustainable-food-cold-chains) |
+| Biopharma cost of temperature-control failures | **~US$35 billion a year** (industry estimate) | [IQVIA, 2019](https://www.aircargonews.net/?p=1023281) |
+| Pharma product lost in transit | **US$2.5–12.5 billion a year** | [IATA](https://www.dhl.com/global-en/home/about-us/delivered-magazine/articles/2019/issue-3-2019/latest-cold-chain-iot-data-mining-solutions.html) |
+| Australian vaccine standard | +2 to +8 °C, monitored **during transport** | National Vaccine Storage Guidelines: *Strive for 5*, 2025 |
+| Regional coverage gaps | Government drive-testing **180,000 km of regional roads a year** to map black spots | [National Audit of Mobile Coverage](https://www.infrastructure.gov.au/media-communications/regional-communications-programs/better-connectivity-plan-regional-and-rural-australia/national-audit-mobile-coverage) |
+| Cargo theft | **About three-quarters** of cargo thefts target trucks; food & beverage is the most stolen category | [TT Club & BSI, 2024](https://www.ttclub.com/news-and-resources/publications/article/bsi-consulting-and-tt-club-2024-cargo-theft-report/) |
 
-> 📌 To do: source real figures (e.g. cost of cold-chain spoilage, value of a typical vaccine shipment) or clearly label them as estimates in the video.
+### What Guardian changes
+
+| | Without Guardian | With Guardian |
+|---|---|---|
+| Finding why a truck went silent | Phone calls, guesswork | Cause worked out automatically |
+| Which truck to handle first | One alert at a time | One ranked list, worst first |
+| Coverage gaps | Every outage triggers a call | Current and planned outages filtered out |
+| Planned outages | Found out after the truck goes dark | Pre-cooled before it happens |
 
 **Who benefits**
 

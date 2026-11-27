@@ -4,8 +4,14 @@
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
 .venv/
 venv/
+
+# Generated engine output
+data/fused_state.json
+data/incidents.json
+data/decision_log.jsonl
 
 # Local data / logs
 *.sqlite
