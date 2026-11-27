@@ -115,5 +115,23 @@ def main():
     kpi(c3, "Value at risk", f"${sum(i.get('load_value_aud', 0) for i in incidents):,}")
     kpi(c4, "Loads protected", f"${data.get('dollars_saved_aud', 0):,}")
 
+    # Map + ranked list
+    left, right = st.columns([3, 2])
+    with left:
+        st.markdown("#### Fleet map")
+        points = [{"lat": i["lat"], "lng": i["lng"], "color": status_of(i)[1]}
+                  for i in incidents if i.get("lat") is not None and i.get("lng") is not None]
+        if points:
+            st.map(pd.DataFrame(points), latitude="lat", longitude="lng",
+                   color="color", size=1500, zoom=8, use_container_width=True)
+        else:
+            st.info("No truck positions in this data.")
+    with right:
+        st.markdown("#### Ranked incidents")
+        if not incidents:
+            st.success("No trucks are dark.")
+        for i in incidents:
+            incident_card(i)
+
 
 main()
