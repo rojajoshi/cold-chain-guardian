@@ -64,3 +64,14 @@ def test_reads_approvals_from_the_decision_log():
 def test_expected_gap_stays_counted_after_its_warning_is_gone():
     in_outage = {"truck_id": "T03", "tier": 3, "cause": "expected_gap", "load_value_aud": 30000}
     assert savings.dollars_saved([in_outage], [], decisions={}) == 30000
+
+
+def test_warning_counts_only_once_the_load_is_precooled():
+    assert savings.dollars_saved([], [WARNING_T03], decisions={}, precooled=set()) == 0
+    assert savings.dollars_saved([], [WARNING_T03], decisions={}, precooled={"T03"}) == 30000
+
+
+def test_warned_truck_that_became_a_problem_incident_is_not_counted():
+    warning_t07 = {**WARNING_T03, "truck_id": "T07"}
+    assert savings.dollars_saved([T07], [warning_t07], decisions={}) == 0  # off route, not saved
+    assert savings.dollars_saved([T07], [warning_t07], decisions={"T07": decision("T07", True)}) == 42000

@@ -1,8 +1,12 @@
 """Simulated "$ saved": the load value of loads the system helped protect.
 
 A load counts as protected (each truck once) when:
-  - the planner raised a pre-cool warning for it ahead of a planned outage
-    (or it is now an expected_gap incident, inside that outage), or
+  - the planner warned about a planned outage ahead and the load was pre-cooled
+    (precooled: the truck ids that were; if not given, every warned truck counts),
+    while the truck is not a problem incident (a warned truck whose fridge failed
+    or that went off route wasn't saved by the warning), or
+  - it is an expected_gap incident: a flagged, pre-cooled truck now inside its
+    outage (stays counted after its warning is no longer upcoming), or
   - the operator approved the agent's action for it (latest decision-log line
     for that truck has approved: true), e.g. a reroute to the nearest depot.
 A load that is already unsafe (tier 0) is never counted: that loss has happened.
@@ -26,27 +30,32 @@ def _load_values() -> dict[str, int]:
 
 
 def protected_trucks(incidents: list[dict], warnings: list[dict],
-                     decisions: dict[str, dict] | None = None) -> set[str]:
+                     decisions: dict[str, dict] | None = None,
+                     precooled: set[str] | None = None) -> set[str]:
     """Truck ids whose load counts as protected (see module docstring)."""
     if decisions is None:
         decisions = decision_log.latest_decisions()
     unsafe = {i["truck_id"] for i in incidents if i.get("tier") == 0}
-    # an expected_gap incident is a flagged, pre-cooled truck now inside its outage,
-    # so it stays counted after its warning is no longer upcoming
-    precooled = {w["truck_id"] for w in warnings} | {
-        i["truck_id"] for i in incidents if i.get("cause") == "expected_gap"}
+    problem = {i["truck_id"] for i in incidents if i.get("cause") != "expected_gap"}
+    warned = {w["truck_id"] for w in warnings}
+    if precooled is not None:
+        warned &= set(precooled)
+    in_gap = {i["truck_id"] for i in incidents if i.get("cause") == "expected_gap"}
     approved = {t for t, d in decisions.items() if d.get("approved") is True}
-    return (precooled | approved) - unsafe
+    return ((warned - problem) | in_gap | approved) - unsafe
 
 
 def dollars_saved(incidents: list[dict], warnings: list[dict],
                   decisions: dict[str, dict] | None = None,
-                  load_values: dict[str, int] | None = None) -> int:
+                  load_values: dict[str, int] | None = None,
+                  precooled: set[str] | None = None) -> int:
     """Simulated AUD value of protected loads, for write_incidents(dollars_saved=...).
 
-    decisions defaults to the decision log's latest line per truck; load_values
-    defaults to data/trucks.json, with an incident's own load_value_aud preferred.
+    decisions defaults to the decision log's latest line per truck; precooled
+    (trucks actually pre-cooled, e.g. the sim's precool events) to every warned
+    truck; load_values to data/trucks.json, with an incident's own load_value_aud
+    preferred.
     """
     values = dict(_load_values() if load_values is None else load_values)
     values.update({i["truck_id"]: i["load_value_aud"] for i in incidents if "load_value_aud" in i})
-    return int(sum(values.get(t, 0) for t in protected_trucks(incidents, warnings, decisions)))
+    return int(sum(values.get(t, 0) for t in protected_trucks(incidents, warnings, decisions, precooled)))
