@@ -1,0 +1,12 @@
+{
+  "lastLocationTime": "2026-11-27T08:18:00.911Z",
+  "area": {
+    "areaType": "CIRCLE",
+    "center": {
+      "latitude": -37.8136,
+      "longitude": 144.9631
+    },
+    "radius": 800
+  },
+  "sandbox": "Response from sandbox mock server."
+}
