@@ -213,3 +213,58 @@ def test_non_demo_never_shifts(na_returns, caplog):
 def test_demo_without_recording_is_offline_and_has_no_gaps(no_live_calls, monkeypatch, tmp_path):
     monkeypatch.setattr(na, "RECORDED_DIR", tmp_path)
     assert op.plan([truck()], NOW, demo_align=True, routes=ROUTES) == ([], [])
+
+
+# ---- expected_gaps.json + apply_expected_gaps ----
+
+GAP_T03 = {"truck_id": "T03", "suburb": "Geelong West", "postcode": "3218", "eta": at(10, 27, 2),
+           "start": at(10, 22), "end": at(12, 35, 53), "duration_min": 134, "technology": "5G",
+           "root_cause": "Planned Maintenance", "window": "near_future"}
+
+
+def in_suburb(truck_id, suburb="Geelong West", postcode="3218"):
+    return {"truck_id": truck_id, "suburb": suburb, "postcode": postcode, "tracker_status": "dark"}
+
+
+@pytest.fixture
+def gaps_file(tmp_path):
+    path = tmp_path / "expected_gaps.json"
+    op.write_gaps([GAP_T03, {**GAP_T03, "truck_id": "T09"}], NOW, demo_aligned=True, path=path)
+    return path
+
+
+def test_write_gaps_is_atomic_json(gaps_file):
+    doc = json.loads(gaps_file.read_text())
+    assert doc["demo_aligned"] is True and doc["gaps"][0] == GAP_T03
+    assert datetime.fromisoformat(doc["generated_at"]) == NOW
+    assert list(gaps_file.parent.iterdir()) == [gaps_file]  # no temp file left behind
+
+
+@pytest.mark.parametrize("minute, flagged", [(21, False), (22, True), (90, True), (155, True), (156, False)])
+def test_t03_flagged_only_inside_its_window(gaps_file, minute, flagged):
+    sim_now = datetime(2026, 11, 27, 10, 0, tzinfo=MELB) + timedelta(minutes=minute)
+    (t03,) = op.apply_expected_gaps([in_suburb("T03")], sim_now, gaps_file)
+    assert t03.get("planned_outage_flagged", False) is flagged
+
+
+def test_only_trucks_in_the_gap_suburb_are_flagged(gaps_file):
+    sim_now = datetime(2026, 11, 27, 10, 25, tzinfo=MELB)
+    trucks = [in_suburb("T03"), in_suburb("T09", "Werribee", "3030"), in_suburb("T05", "Footscray", "3011")]
+    out = op.apply_expected_gaps(trucks, sim_now, gaps_file)
+    assert [t.get("planned_outage_flagged", False) for t in out] == [True, False, False]
+
+
+def test_apply_does_not_change_its_input(gaps_file):
+    trucks = [in_suburb("T03")]
+    op.apply_expected_gaps(trucks, datetime(2026, 11, 27, 10, 25, tzinfo=MELB), gaps_file)
+    assert "planned_outage_flagged" not in trucks[0]
+
+
+def test_no_gaps_file_means_nothing_flagged(tmp_path):
+    out = op.apply_expected_gaps([in_suburb("T03")], NOW, tmp_path / "missing.json")
+    assert out == [in_suburb("T03")]
+
+
+def test_apply_needs_timezone(gaps_file):
+    with pytest.raises(ValueError):
+        op.apply_expected_gaps([], datetime(2026, 11, 27, 10, 25), gaps_file)

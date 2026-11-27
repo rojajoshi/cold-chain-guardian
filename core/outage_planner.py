@@ -10,6 +10,8 @@ plan(trucks, sim_now) -> (warnings, gaps)
 import json
 import logging
 import math
+import os
+import tempfile
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,6 +22,7 @@ from telstra import network_availability as na
 log = logging.getLogger(__name__)
 
 DATA = Path(__file__).resolve().parent.parent / "data"
+GAPS_PATH = DATA / "expected_gaps.json"
 
 PRECOOL_C = 1.0  # safe time assumes ops pre-cool the load by this much first
 DEMO_LEAD_MIN = 5  # demo: the planned window opens this long before the first truck arrives
@@ -178,3 +181,44 @@ def plan(trucks: list[dict], sim_now: datetime, demo_align: bool = False,
             warnings.append(warning(t, g, sim_now))
     warnings.sort(key=lambda w: w["minutes_until_outage"])
     return warnings, gaps
+
+
+# ---------------------------------------------------------------- expected gaps file
+
+def write_gaps(gaps: list[dict], sim_now: datetime, demo_aligned: bool = False,
+               path: Path = GAPS_PATH) -> None:
+    """Atomic write (temp file + os.replace) so fusion never reads half a file."""
+    doc = {"generated_at": sim_now.isoformat(timespec="seconds"),
+           "demo_aligned": demo_aligned, "gaps": gaps}
+    fd, tmp = tempfile.mkstemp(dir=Path(path).parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(doc, f, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def apply_expected_gaps(trucks: list[dict], sim_now: datetime, gaps_path: Path = GAPS_PATH) -> list[dict]:
+    """Copies of trucks, with planned_outage_flagged=True on each truck that is in a
+    gap's suburb while sim_now is inside that gap. Inputs are not changed.
+
+    No gaps file (planner not run yet) -> trucks come back unflagged.
+    """
+    if sim_now.tzinfo is None:
+        raise ValueError("sim_now must be timezone-aware")
+    path = Path(gaps_path)
+    gaps = json.loads(path.read_text())["gaps"] if path.exists() else []
+    out = []
+    for t in trucks:
+        t = dict(t)
+        for g in gaps:
+            if (g["truck_id"] == t.get("truck_id")
+                    and g["suburb"].lower() == str(t.get("suburb", "")).lower()
+                    and g["postcode"] == t.get("postcode")
+                    and datetime.fromisoformat(g["start"]) <= sim_now <= datetime.fromisoformat(g["end"])):
+                t["planned_outage_flagged"] = True
+                break
+        out.append(t)
+    return out
