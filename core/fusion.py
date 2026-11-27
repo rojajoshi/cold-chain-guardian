@@ -164,11 +164,27 @@ def write_fused(fused: list[dict], path: Path = DATA / "fused_state.json") -> No
         raise
 
 
+def _demo_trucks() -> list[dict]:
+    """C1 trucks for a manual run until the simulator writes real state.
+
+    Reuses Roja's fake fleet, strips the made-up cause/signals so fusion has to
+    work them out from the real sandbox. T03 is planner-flagged (pre-cooled).
+    """
+    from scripts.fake_fused import build_fused
+
+    trucks = []
+    for t in build_fused():
+        c1 = {k: v for k, v in t.items() if k not in ("cause", "signals")}
+        if t["truck_id"] == "T03":
+            c1["planned_outage_flagged"] = True
+        trucks.append(c1)
+    return trucks
+
+
 def main():
     fleet_file = DATA / "fleet_state.json"
-    if not fleet_file.exists():
-        raise SystemExit(f"No {fleet_file} yet: run the simulator first.")
-    fused = fuse_fleet(json.loads(fleet_file.read_text()), load_routes())
+    trucks = json.loads(fleet_file.read_text()) if fleet_file.exists() else _demo_trucks()
+    fused = fuse_fleet(trucks, load_routes())
     write_fused(fused)
     for t in fused:
         s = t["signals"]
