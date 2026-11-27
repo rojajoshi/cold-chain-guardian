@@ -1,3 +1,6 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import pytest
 
 from core import fusion
@@ -25,10 +28,9 @@ def fake_apis(monkeypatch):
         phone = "TRUE"
         network_calls = 0
 
-    def network_state(suburb, state, postcode):
+    def network_state(suburb, state, postcode, sim_now=None):
         Fake.network_calls += 1
-        if isinstance(Fake.network, Exception):
-            raise Fake.network
+        Fake.sim_now = sim_now
         return Fake.network
 
     def verify_circle(phone, circle):
@@ -120,7 +122,7 @@ def test_network_lookup_cached_per_suburb(fake_apis):
 
 
 def test_api_failure_errs_towards_higher_priority(fake_apis):
-    fake_apis.network = TelstraError(500, "server error")
+    fake_apis.network = "unknown"          # what network_state returns on any failure
     fake_apis.phone = TelstraError(404, "not found")
     out = fuse_truck(make_truck(), ROUTES)
     assert out["cause"] == "suspicious"
@@ -131,3 +133,9 @@ def test_expired_token_stops_the_run(fake_apis):
     fake_apis.phone = TelstraError(401, "expired")
     with pytest.raises(TelstraError):
         fuse_truck(make_truck(), ROUTES)
+
+
+def test_sim_time_is_passed_to_network_check(fake_apis):
+    sim_now = datetime(2026, 12, 2, 11, 0, tzinfo=ZoneInfo("Australia/Melbourne"))
+    fuse_truck(make_truck(), ROUTES, now=sim_now)
+    assert fake_apis.sim_now == sim_now

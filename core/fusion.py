@@ -12,13 +12,16 @@ Run: python -m core.fusion   (calls the Telstra sandbox, writes data/fused_state
 import json
 import os
 import tempfile
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from telstra import location_verification as lv
 from telstra import network_availability as na
 from telstra.client import TelstraError
 
 DATA = Path(__file__).resolve().parent.parent / "data"
+TZ = ZoneInfo("Australia/Melbourne")
 
 # Causes (must match core.risk_model.RISK_TABLE)
 TRACKER_FAULT = "tracker_fault"
@@ -73,23 +76,22 @@ def diagnose(tracker: str, phone: str, network: str) -> str | None:
 
 # ---------------------------------------------------------------- API calls
 
-def _network_signal(truck: dict, cache: dict, warnings: list) -> str:
+def _network_signal(truck: dict, cache: dict, warnings: list, now: datetime) -> str:
     """Network state at the truck's suburb. Planner-flagged gaps count as planned outages.
 
-    If the lookup fails we assume HEALTHY, which pushes the truck towards a
-    higher-priority cause, so a failure never hides a real problem.
+    network_state() never raises: on any failure it returns "unknown" (after
+    trying a recorded response). We then assume HEALTHY, which pushes the truck
+    towards a higher-priority cause, so a failure never hides a real problem.
+    We pass `now` so only a planned window that is open right now counts.
     """
     if truck.get("planned_outage_flagged"):
         return PLANNED_OUTAGE
     key = (truck["suburb"], truck["state"], truck["postcode"])
     if key not in cache:
-        try:
-            cache[key] = na.network_state(*key)
-        except TelstraError as err:
-            if err.status == 401:
-                raise
-            warnings.append("network check failed, assumed healthy")
-            return HEALTHY
+        cache[key] = na.network_state(*key, sim_now=now)
+    if cache[key] == na.UNKNOWN:
+        warnings.append("network check failed, assumed healthy")
+        return HEALTHY
     return cache[key]
 
 
@@ -105,15 +107,17 @@ def _phone_check(truck: dict, circle: dict, warnings: list) -> str:
 
 
 def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None,
-               network_cache: dict | None = None) -> dict:
+               network_cache: dict | None = None, now: datetime | None = None) -> dict:
     """Turn one C1 truck into a C2 object (adds cause + signals).
 
     routes: route_id -> list of circles (from data/routes.json).
     partial_streaks: truck_id -> PARTIAL count, kept between cycles by the caller.
+    now: simulation time (timezone-aware); defaults to the real time.
     A 401 on the phone check (expired token) is raised so the run stops instead of guessing.
     """
     partial_streaks = {} if partial_streaks is None else partial_streaks
     network_cache = {} if network_cache is None else network_cache
+    now = now or datetime.now(TZ)
     tracker = truck.get("tracker_status", ONLINE)
     fused = dict(truck)
 
@@ -123,7 +127,7 @@ def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None,
         return fused
 
     warnings: list[str] = []
-    network = _network_signal(truck, network_cache, warnings)
+    network = _network_signal(truck, network_cache, warnings, now)
     circle = routes[truck["route_id"]][truck.get("circle_index", 0)]
     result = _phone_check(truck, circle, warnings)
     phone, partial_streaks[truck["truck_id"]] = phone_signal(
@@ -136,10 +140,12 @@ def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None,
     return fused
 
 
-def fuse_fleet(trucks: list[dict], routes: dict, partial_streaks: dict | None = None) -> list[dict]:
+def fuse_fleet(trucks: list[dict], routes: dict, partial_streaks: dict | None = None,
+               now: datetime | None = None) -> list[dict]:
     """Fuse every truck. One network lookup per suburb per run."""
     cache: dict = {}
-    return [fuse_truck(t, routes, partial_streaks, cache) for t in trucks]
+    now = now or datetime.now(TZ)
+    return [fuse_truck(t, routes, partial_streaks, cache, now) for t in trucks]
 
 
 def load_routes(path: Path = DATA / "routes.json") -> dict:
