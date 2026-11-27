@@ -42,6 +42,8 @@ DATA = Path(__file__).resolve().parent.parent / "data"
 DEFAULT_DESTINATION = os.getenv(
     "LOC_NOTIFICATION_URL", "https://example.com/cold-chain-guardian/loss-of-connectivity")
 
+ALREADY_SUBSCRIBED = "SUBSCRIPTION_EXISTS"
+
 
 def create_subscriptions(msisdns: list[str], notification_destination: str = DEFAULT_DESTINATION) -> dict:
     """Subscribe SIMs (MSISDNs like "61412345604") in one request. Returns the raw response.
@@ -67,3 +69,32 @@ def get_subscription(subscription_id: str) -> dict:
 
 def delete_subscription(subscription_id: str):
     return call("DELETE", f"{BASE}/{subscription_id}")
+
+
+def results_by_msisdn(response: dict) -> dict:
+    """Per-number outcome from a create response.
+
+    {msisdn: {"ok": True, "subscription_id": ...}} for created numbers,
+    {msisdn: {"ok": True, "subscription_id": None, "note": "already subscribed"}} for 409,
+    {msisdn: {"ok": False, "error": "403 AUTHORIZATION_ERROR: ..."}} for other failures.
+    """
+    results = {}
+    for sub in response.get("subscriptions", []) or []:
+        results[str(sub["msisdn"])] = {"ok": True, "subscription_id": sub.get("subscriptionId")}
+    for err in response.get("errors", []) or []:
+        msisdn = str(err.get("msisdn"))
+        if err.get("type") == ALREADY_SUBSCRIBED:
+            results[msisdn] = {"ok": True, "subscription_id": None, "note": "already subscribed"}
+        else:
+            results[msisdn] = {"ok": False,
+                               "error": f"{err.get('status')} {err.get('type')}: {err.get('message-content', '')}"}
+    return results
+
+
+def subscribe_fleet(trucks: list[dict], notification_destination: str = DEFAULT_DESTINATION) -> dict:
+    """Subscribe every tracker SIM in one request. Returns results_by_msisdn().
+
+    Errors for the whole request (expired token, 500, 503) are raised as TelstraError.
+    """
+    msisdns = [t["tracker_msisdn"] for t in trucks]
+    return results_by_msisdn(create_subscriptions(msisdns, notification_destination))
