@@ -1,0 +1,14 @@
+# Clean light theme: soft grey page, white cards, one blue accent.
+[theme]
+base = "light"
+primaryColor = "#3B6FE0"
+backgroundColor = "#F4F6FB"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#1F2937"
+font = "sans serif"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
