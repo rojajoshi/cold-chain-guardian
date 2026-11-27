@@ -49,10 +49,13 @@ def enters_outage(gap: dict) -> datetime:
 def current_warnings(trucks: list[dict], gaps: list[dict], now: datetime) -> list[dict]:
     """C6 warnings for the gaps each truck has not entered yet, soonest first.
 
-    trucks: after apply_expected_gaps, so a truck already flagged inside its gap
-    (it can lose contact before its ETA to the suburb centre) gets no warning.
+    Only online trucks get one: a dark truck is a current incident (its ETAs are
+    stale and its own action comes first). trucks: after apply_expected_gaps, so
+    a truck already flagged inside its gap (it can lose contact before its ETA to
+    the suburb centre) gets no warning either.
     """
-    by_id = {t["truck_id"]: t for t in trucks if not t.get("planned_outage_flagged")}
+    by_id = {t["truck_id"]: t for t in trucks
+             if t.get("tracker_status") == "online" and not t.get("planned_outage_flagged")}
     out = [outage_planner.warning(by_id[g["truck_id"]], g, now) for g in gaps
            if g["truck_id"] in by_id and now < enters_outage(g)]
     return sorted(out, key=lambda w: w["minutes_until_outage"])

@@ -79,3 +79,25 @@ def test_format_tick_mentions_simulated_savings(demo):
         s = demo.tick()
     text = run_demo.format_tick(s)
     assert "(simulated)" in text and "top: #1" in text
+
+
+def test_only_online_trucks_get_precool_warnings(demo):
+    for _ in range(25):
+        s = demo.tick()
+        dark = {i["truck_id"] for i in s["incidents"]}
+        assert not dark & {w["truck_id"] for w in s["warnings"]}
+    assert s["warnings"] == []  # by minute 25 every Geelong truck is dark
+
+
+def test_current_warnings_skips_dark_and_flagged_trucks():
+    from datetime import datetime
+    from core.ranker import TZ
+    now = datetime(2026, 11, 27, 10, 5, tzinfo=TZ)
+    gap = {"truck_id": "T01", "suburb": "Geelong West", "postcode": "3218", "eta": "2026-11-27T10:30:00+11:00",
+           "start": "2026-11-27T10:22:00+11:00", "end": "2026-11-27T12:35:00+11:00", "duration_min": 133,
+           "technology": "5G", "root_cause": "Planned Maintenance", "window": "near_future"}
+    truck = {"truck_id": "T01", "tracker_status": "online", "last_temp_c": 4.0, "t_min_c": 2, "t_max_c": 8,
+             "t_out_c": 24, "k": 0.002, "minutes_since_last_reading": 0, "load": "Vaccines"}
+    assert [w["truck_id"] for w in run_demo.current_warnings([truck], [gap], now)] == ["T01"]
+    assert run_demo.current_warnings([{**truck, "tracker_status": "dark"}], [gap], now) == []
+    assert run_demo.current_warnings([{**truck, "planned_outage_flagged": True}], [gap], now) == []
