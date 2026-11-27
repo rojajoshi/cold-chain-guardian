@@ -27,7 +27,7 @@ import time
 
 from dotenv import load_dotenv
 
-from agent import tools
+from agent import decision_log, tools
 
 load_dotenv()
 log = logging.getLogger(__name__)
@@ -262,6 +262,7 @@ def investigate(truck_id: str, use_llm: bool = True) -> dict:
     No key, use_llm=False, or any LLM failure (after retries and the fallback
     model) gives the offline template instead. An offline result is kept for
     OFFLINE_RETRY_S before the LLM is tried again for that truck.
+    Each new decision (not a kept one) is appended to data/decision_log.jsonl (C7).
     """
     truck = tools.get_truck(truck_id)
     if "error" in truck or not truck.get("cause"):
@@ -287,9 +288,21 @@ def investigate(truck_id: str, use_llm: bool = True) -> dict:
                 log.warning("Investigation of %s fell back to offline mode: %s", truck_id, str(e)[:200])
                 result = offline_investigation(truck_id, truck, f"{type(e).__name__}: {str(e)[:200]}")
         result = dict(result, cached=False)
-        _cache[truck_id] = {"key": key, "result": result, "at": time.monotonic()}
+        decision = (result["recommended_action"], result["explanation"])
+        repeat = cached and cached["key"] == key and cached["decision"] == decision
+        if not repeat:  # e.g. an offline retry that changed nothing isn't logged again
+            _log_decision(result, truck)
+        _cache[truck_id] = {"key": key, "result": result, "at": time.monotonic(), "decision": decision}
     result.update({f: truck.get(f) for f in LIVE_FIELDS if f in truck})  # countdown stays live
     return result
+
+
+def _log_decision(result: dict, truck: dict) -> None:
+    """Append the new decision to the C7 log; a log write failure never breaks the agent."""
+    try:
+        decision_log.append(decision_log.entry(result, truck))
+    except OSError as e:
+        log.warning("Could not write decision log: %s", e)
 
 
 def clear_cache():
