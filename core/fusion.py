@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from core.outage_planner import apply_expected_gaps
 from telstra import location_verification as lv
 from telstra import network_availability as na
 from telstra.client import TelstraError
@@ -174,17 +175,14 @@ def _demo_trucks() -> list[dict]:
     """C1 trucks for --demo runs, built from the fake fleet in scripts/fake_fused.py.
 
     Strips its made-up cause/signals so fusion has to work them out from the
-    real sandbox. T03 is planner-flagged (pre-cooled). Only imported with
-    --demo, so normal runs never depend on the fake-data helper.
+    real sandbox. Only imported with --demo, so normal runs never depend on
+    the fake-data helper.
     """
     from scripts.fake_fused import build_fused  # noqa: PLC0415 (demo only)
 
     trucks = []
     for t in build_fused():
-        c1 = {k: v for k, v in t.items() if k not in ("cause", "signals")}
-        if t["truck_id"] == "T03":
-            c1["planned_outage_flagged"] = True
-        trucks.append(c1)
+        trucks.append({k: v for k, v in t.items() if k not in ("cause", "signals")})
     return trucks
 
 
@@ -225,6 +223,10 @@ def main(argv: list[str] | None = None):
     now = sim_time(trucks)
     print(f"Fusing at {'simulation' if now else 'real'} time "
           f"{(now or datetime.now(TZ)):%Y-%m-%d %H:%M %Z}")
+    if not args.demo:
+        # Flag trucks that are inside a planned outage the planner warned about
+        # (data/expected_gaps.json), so fusion reads their silence as expected_gap.
+        trucks = apply_expected_gaps(trucks, now or datetime.now(TZ))
     fused = fuse_fleet(trucks, load_routes(), now=now)
     write_fused(fused)
     for t in fused:
