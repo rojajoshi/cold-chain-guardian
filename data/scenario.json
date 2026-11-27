@@ -1,0 +1,24 @@
+{
+  "_note": "Demo scenario for simulator/fleet_sim.py. minute = simulated minutes since start_time. Phone states map to sandbox test numbers (on_route = normal number). Causes match scripts/fake_fused.py.",
+  "start_time": "2026-11-27T10:00:00+11:00",
+  "trucks": {
+    "T03": {"start_km": 30, "t_out_c": 24, "k": 0.002},
+    "T04": {"start_km": 0,  "t_out_c": 24, "k": 0.002},
+    "T05": {"start_km": 0,  "t_out_c": 24, "k": 0.002},
+    "T07": {"start_km": 0,  "t_out_c": 24, "k": 0.003},
+    "T09": {"start_km": 10, "t_out_c": 24, "k": 0.002}
+  },
+  "events": [
+    {"minute": 5,  "truck_id": "T03", "event": "precool", "note": "planner pre-cool warning for the Geelong West planned outage"},
+    {"minute": 10, "truck_id": "T04", "event": "tracker_dark", "note": "tracker fault: phone stays on route"},
+    {"minute": 10, "truck_id": "T04", "event": "fridge_fail"},
+    {"minute": 12, "truck_id": "T05", "event": "tracker_dark", "note": "Footscray current outage: both devices dark"},
+    {"minute": 12, "truck_id": "T05", "event": "phone", "state": "unreachable"},
+    {"minute": 15, "truck_id": "T07", "event": "tracker_dark", "note": "off route near Altona North"},
+    {"minute": 15, "truck_id": "T07", "event": "phone", "state": "off_route"},
+    {"minute": 18, "truck_id": "T09", "event": "tracker_dark", "note": "both dark in Werribee, healthy network: suspicious"},
+    {"minute": 18, "truck_id": "T09", "event": "phone", "state": "unreachable"},
+    {"minute": 22, "truck_id": "T03", "event": "tracker_dark", "note": "inside the Geelong West planned window: expected gap"},
+    {"minute": 22, "truck_id": "T03", "event": "phone", "state": "unreachable", "note": "network down there, so the driver's phone can't be reached either"}
+  ]
+}
