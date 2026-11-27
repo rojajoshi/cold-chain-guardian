@@ -117,7 +117,9 @@ def fuse_truck(truck: dict, routes: dict, partial_streaks: dict | None = None,
     routes: route_id -> list of circles (from data/routes.json).
     partial_streaks: truck_id -> PARTIAL count, kept between cycles by the caller.
     now: simulation time (timezone-aware); defaults to the real time.
-    A 401 on the phone check (expired token) is raised so the run stops instead of guessing.
+    Expired token: on the sandbox both checks fall back to recorded / known
+    answers (with a logged warning). Anywhere else a 401 on the phone check is
+    raised so the run stops instead of guessing.
     """
     partial_streaks = {} if partial_streaks is None else partial_streaks
     network_cache = {} if network_cache is None else network_cache
