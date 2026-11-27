@@ -9,14 +9,21 @@ plan(trucks, sim_now) -> (warnings, gaps)
 """
 import json
 import logging
+import math
 from datetime import datetime
 from pathlib import Path
 
+from core.risk_model import worst_case_minutes_left
 from telstra import network_availability as na
 
 log = logging.getLogger(__name__)
 
 DATA = Path(__file__).resolve().parent.parent / "data"
+
+PRECOOL_C = 1.0  # safe time assumes ops pre-cool the load by this much first
+ACTION_PRECOOL = "Pre-cool now + confirm driver has backup contact"
+ACTION_REROUTE = "Pre-cool and suggest a different route or delivery order"
+ACTION_PLAN_AHEAD = "Plan ahead"
 
 
 def load_routes(path: Path = DATA / "routes.json") -> dict:
@@ -65,6 +72,48 @@ def find_gaps(truck: dict, outages_by_suburb: dict) -> list[dict]:
     return gaps
 
 
+def safe_minutes(truck: dict) -> float:
+    """Worst-case minutes before the load passes t_max if the fridge fails,
+    assuming it was pre-cooled by PRECOOL_C (never below t_min). inf if it can't spoil."""
+    t_start = max(truck["last_temp_c"] - PRECOOL_C, truck["t_min_c"])
+    return worst_case_minutes_left(t_start, truck["t_out_c"], truck["t_max_c"], truck["k"],
+                                   truck.get("minutes_since_last_reading", 0))
+
+
+def choose_action(window: str, outage_min: float, safe_min: float) -> str:
+    """far_future -> plan ahead; near_future -> pre-cool, plus reroute if the load can't last."""
+    if window == "far_future":
+        return ACTION_PLAN_AHEAD
+    return ACTION_PRECOOL if outage_min < safe_min else ACTION_REROUTE
+
+
+def warning(truck: dict, gap: dict, sim_now: datetime) -> dict:
+    """C6 warning for one gap (sample_incidents.json keys first, then the details behind them).
+
+    The truck enters the outage at max(ETA, window start) and is out of contact
+    from then until the window ends.
+    """
+    enters = max(datetime.fromisoformat(gap["eta"]), datetime.fromisoformat(gap["start"]))
+    end = datetime.fromisoformat(gap["end"])
+    out_min = (end - enters).total_seconds() / 60
+    safe = safe_minutes(truck)
+    return {
+        "truck_id": gap["truck_id"],
+        "suburb": gap["suburb"],
+        "postcode": gap["postcode"],
+        "minutes_until_outage": max(0, round((enters - sim_now).total_seconds() / 60)),
+        "outage_minutes": round(out_min),
+        "action": choose_action(gap["window"], out_min, safe),
+        "safe_minutes": None if safe == math.inf else max(0, round(safe)),
+        "window": gap["window"],
+        "technology": gap["technology"],
+        "root_cause": gap["root_cause"],
+        "start": gap["start"],
+        "end": gap["end"],
+        "load": truck.get("load"),
+    }
+
+
 def plan(trucks: list[dict], sim_now: datetime, demo_align: bool = False,
          routes: dict | None = None) -> tuple[list[dict], list[dict]]:
     """(warnings, gaps) for the fleet at sim_now (timezone-aware).
@@ -83,6 +132,10 @@ def plan(trucks: list[dict], sim_now: datetime, demo_align: bool = False,
                 c = circles[suburb]
                 outages[suburb] = _planned(suburb, c["state"], c["postcode"])
 
-    gaps = [g for t in trucks for g in find_gaps(t, outages)]
-    warnings: list[dict] = []
+    warnings, gaps = [], []
+    for t in trucks:
+        for g in find_gaps(t, outages):
+            gaps.append(g)
+            warnings.append(warning(t, g, sim_now))
+    warnings.sort(key=lambda w: w["minutes_until_outage"])
     return warnings, gaps

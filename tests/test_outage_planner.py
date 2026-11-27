@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from core import outage_planner as op
+from core.risk_model import worst_case_minutes_left
 from telstra import network_availability as na
 
 MELB = ZoneInfo("Australia/Melbourne")
@@ -95,3 +96,59 @@ def test_failed_lookup_means_no_gap(monkeypatch):
 def test_sim_now_needs_timezone():
     with pytest.raises(ValueError):
         op.plan([], datetime(2026, 11, 27, 10, 0), routes=ROUTES)
+
+
+# ---- warnings ----
+
+GW_134 = {"Geelong West": status(near=[outage(NOW + timedelta(minutes=20), 134)])}
+
+
+def test_warning_matches_c6_and_counts_from_entry(na_returns):
+    na_returns(GW_134)
+    (w,), _ = op.plan([truck(eta_min=30)], NOW, routes=ROUTES)
+    # C6 keys from data/sample_incidents.json come first
+    assert list(w)[:6] == ["truck_id", "suburb", "postcode", "minutes_until_outage", "outage_minutes", "action"]
+    assert w["minutes_until_outage"] == 30   # enters at its ETA
+    assert w["outage_minutes"] == 124        # from entry to the end of the window, not the full 134
+    assert (w["technology"], w["root_cause"], w["window"]) == ("5G", "Planned Maintenance", "near_future")
+
+
+def test_safe_time_assumes_one_degree_precool():
+    # 3.0 C pre-cooled to 2.0 C (= t_min): same as the risk model from 2.0 C
+    expected = worst_case_minutes_left(2.0, 24, 8, 0.002, 0)  # ~159 min
+    assert op.safe_minutes(truck(last_temp_c=3.0)) == pytest.approx(expected)
+    # never pre-cooled below t_min
+    assert op.safe_minutes(truck(last_temp_c=2.5)) == pytest.approx(expected)
+
+
+def test_short_outage_pre_cool_and_confirm_contact(na_returns):
+    na_returns(GW_134)  # 124 min out of contact < ~159 min safe
+    (w,), _ = op.plan([truck(eta_min=30)], NOW, routes=ROUTES)
+    assert w["safe_minutes"] == 159
+    assert w["action"] == "Pre-cool now + confirm driver has backup contact"
+
+
+def test_long_outage_suggests_route_or_order_change(na_returns):
+    na_returns({"Geelong West": status(near=[outage(NOW + timedelta(minutes=20), 300)])})
+    (w,), _ = op.plan([truck(eta_min=30)], NOW, routes=ROUTES)  # 290 min > ~159 min safe
+    assert w["action"] == "Pre-cool and suggest a different route or delivery order"
+
+
+def test_far_future_is_plan_ahead(na_returns):
+    na_returns({"Geelong West": status(far=[outage(NOW + timedelta(minutes=20), 134)])})
+    (w,), _ = op.plan([truck(eta_min=30)], NOW, routes=ROUTES)
+    assert w["action"] == "Plan ahead"
+
+
+def test_load_that_cannot_spoil_has_no_safe_limit(na_returns):
+    na_returns(GW_134)
+    (w,), _ = op.plan([truck(eta_min=30, t_out_c=6)], NOW, routes=ROUTES)  # cooler outside than t_max
+    assert w["safe_minutes"] is None
+    assert w["action"] == "Pre-cool now + confirm driver has backup contact"
+
+
+def test_warnings_soonest_first(na_returns):
+    na_returns(GW_134)
+    warnings, _ = op.plan([truck(eta_min=60, truck_id="T09"), truck(eta_min=30, truck_id="T03")],
+                          NOW, routes=ROUTES)
+    assert [w["truck_id"] for w in warnings] == ["T03", "T09"]
