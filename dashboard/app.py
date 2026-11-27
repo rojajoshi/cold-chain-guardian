@@ -133,5 +133,19 @@ def main():
         for i in incidents:
             incident_card(i)
 
+    # Pre-cool warnings
+    st.markdown("#### Planned outage warnings")
+    if not warnings:
+        st.markdown('<div class="card muted">No planned outages ahead on active routes.</div>',
+                    unsafe_allow_html=True)
+    for w in warnings:
+        st.markdown(f"""
+<div class="card" style="border-left:5px solid {PRECOOL_BLUE}">
+  <span class="badge" style="background:{PRECOOL_BLUE}">PRE-COOL</span>
+  &nbsp;<b>{w.get('truck_id', '')}</b> enters a planned outage in <b>{w.get('suburb', '')}</b>
+  in {fmt_minutes(w.get('minutes_until_outage'))}, out of contact ~{fmt_minutes(w.get('outage_minutes'))}
+  <div style="margin-top:6px">→ {w.get('action', '')}</div>
+</div>""", unsafe_allow_html=True)
+
 
 main()
