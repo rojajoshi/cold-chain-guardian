@@ -1,0 +1,14 @@
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Local data / logs
+*.sqlite
+*.db
+*.log
+.streamlit/secrets.toml
