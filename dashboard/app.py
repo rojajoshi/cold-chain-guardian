@@ -9,16 +9,21 @@ so only they redraw, no full-page reload); the refresh button reloads everything
 """
 import json
 import math
+import sys
 from datetime import datetime
 from pathlib import Path
 
 import pydeck as pdk
 import streamlit as st
 
-DATA = Path(__file__).resolve().parent.parent / "data"
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:  # `streamlit run dashboard/app.py` only puts dashboard/ on the path
+    sys.path.insert(0, str(ROOT))
+DATA = ROOT / "data"
 MAP_HEIGHT = 520  # tall enough to sit beside the action list
 MAP_ZOOM = 9  # fits the Melbourne-Geelong routes in the middle column
 REFRESH_S = 2  # the data sections re-read the files this often
+PHONE_TTL_S = 60  # a dark truck's phone area (Telstra Location Retrieval) is re-asked this often
 
 # Per status: label and icon. Tier 0 (already unsafe) overrides the cause.
 STATUS = {
@@ -243,7 +248,7 @@ def top_priority(incidents: list[dict]):
   <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px">
     <div><div style="font-size:1.25rem; font-weight:700">{i['truck_id']} · {label}</div>
          <div style="font-size:0.85rem; margin-top:2px">{i.get('load', '')} · ${i.get('load_value_aud', 0):,}
-           · {i.get('suburb', '')}</div></div>
+           · {i.get('suburb', '')}{network_tag(i)}</div></div>
     <div style="text-align:right"><div class="big">{fmt_minutes(i.get('worst_case_minutes_left'))}</div>
          <div class="label">until unsafe</div></div>
   </div>
@@ -265,7 +270,7 @@ def action_list(incidents: list[dict]):
   <div class="main">
     <div class="title">#{i.get('rank', '-')} {i['truck_id']} · {i.get('default_action', '')}</div>
     <div class="meta">{i.get('load', '')} · ${i.get('load_value_aud', 0):,}
-      · {i.get('suburb', '')} · dark {i.get('minutes_since_last_reading', '-')} min</div>
+      · {i.get('suburb', '')} · dark {i.get('minutes_since_last_reading', '-')} min{network_tag(i)}</div>
   </div>
   <div style="text-align:right">
     <span class="tag" style="background:{bg}; color:{fg}">{label}</span>
@@ -275,17 +280,83 @@ def action_list(incidents: list[dict]):
     html(f'<div class="card">{"".join(rows)}</div>')
 
 
+def network_unknown(incident: dict) -> bool:
+    """Fusion couldn't get the network state: either "unknown" in the signals, or
+    the "network check failed, assumed healthy" warning it adds when it falls back."""
+    if (incident.get("signals") or {}).get("network") == "unknown":
+        return True
+    return any("network check failed" in w for w in incident.get("fusion_warnings") or [])
+
+
+def network_tag(incident: dict) -> str:
+    if not network_unknown(incident):
+        return ""
+    return (f'<span class="tag" style="background:{T["inset"]}; color:{T["muted"]}; '
+            f'border:1px solid {T["border"]}; margin-left:6px">network status unknown</span>')
+
+
+@st.cache_data(ttl=PHONE_TTL_S, show_spinner=False)
+def phone_area(truck_id: str) -> dict | None:
+    """The driver's phone area from Location Retrieval (agent tool), or None when the
+    status isn't "ok" (e.g. "unknown") or the check failed. Cached, so the API is
+    asked at most once a minute per truck, not on every refresh."""
+    from agent import tools as agent_tools  # noqa: PLC0415
+
+    r = agent_tools.locate_phone(truck_id)
+    if r.get("status") != "ok" or r.get("lat") is None or r.get("lng") is None:
+        return None
+    return {"lat": r["lat"], "lng": r["lng"], "radius_m": r.get("radius_m") or 1000}
+
+
 def fleet_map(incidents: list[dict]):
-    section("Where they are", "colour = status")
-    points = [{"lat": i["lat"], "lng": i["lng"], "color": rgb(status_of(i)[2])}
-              for i in incidents if i.get("lat") is not None and i.get("lng") is not None]
-    if not points:
+    """Every truck (data/fleet_state.json): online ones in a neutral colour, dark ones
+    in their status colour, plus the route lines, depots and, for dark trucks, the
+    driver's phone area when Location Retrieval knows it."""
+    section("Where they are", "colour = status, grey = online")
+    by_id = {i["truck_id"]: i for i in incidents}
+    fleet = read_json("fleet_state.json", None) or incidents  # sample mode: incidents only
+    trucks, phones = [], []
+    for t in fleet:
+        if t.get("lat") is None or t.get("lng") is None:
+            continue
+        incident = by_id.get(t["truck_id"])
+        dark = t.get("tracker_status", "dark") == "dark" or incident is not None
+        if incident:
+            label, _, fg = status_of(incident)
+        else:
+            label, fg = ("Dark" if dark else "Online"), (T["status"]["other"][1] if dark else T["muted"])
+        trucks.append({"lat": t["lat"], "lng": t["lng"], "color": rgb(fg), "title": t["truck_id"],
+                       "load": t.get("load", ""), "status": label})
+        area = phone_area(t["truck_id"]) if dark else None
+        if area:
+            phones.append({**area, "color": rgb(fg) + [40], "line": rgb(fg) + [160],
+                           "title": f"{t['truck_id']} driver's phone", "load": "",
+                           "status": f"within ~{area['radius_m']:,} m"})
+    if not trucks:
         html('<div class="card muted">No truck positions in this data.</div>')
         return
-    layer = pdk.Layer("ScatterplotLayer", points, get_position=["lng", "lat"], get_fill_color="color",
-                      get_radius=1500, radius_min_pixels=6)
+    routes = [{"path": [[c["lng"], c["lat"]] for c in r.get("circles", [])]}
+              for r in read_json("routes.json", [])]
+    depots = [{"lat": d["lat"], "lng": d["lng"], "title": d.get("name", d.get("depot_id", "")),
+               "load": "", "status": "Depot"} for d in read_json("depots.json", [])]
+    line, card = rgb(T["muted"]) + [150], rgb(T["card"])
+    layers = [
+        pdk.Layer("PathLayer", routes, get_path="path", get_color=line, get_width=60,
+                  width_min_pixels=3, pickable=False),
+        pdk.Layer("ScatterplotLayer", phones, get_position=["lng", "lat"], get_radius="radius_m",
+                  get_fill_color="color", get_line_color="line", stroked=True, line_width_min_pixels=1,
+                  pickable=True),
+        pdk.Layer("ScatterplotLayer", depots, get_position=["lng", "lat"], get_radius=900,
+                  radius_min_pixels=6, get_fill_color=card, get_line_color=line, stroked=True,
+                  line_width_min_pixels=2, pickable=True),
+        pdk.Layer("ScatterplotLayer", trucks, get_position=["lng", "lat"], get_fill_color="color",
+                  get_radius=1500, radius_min_pixels=6, pickable=True),
+    ]
+    tooltip = {"html": "<b>{title}</b><br/>{load}<br/>{status}",
+               "style": {"backgroundColor": T["card"], "color": T["text"], "fontSize": "12px",
+                         "borderRadius": "10px", "border": f"1px solid {T['border']}"}}
     # Carto basemaps (Positron / Dark Matter) are free and need no Mapbox token
-    st.pydeck_chart(pdk.Deck(layers=[layer], initial_view_state=routes_view(),
+    st.pydeck_chart(pdk.Deck(layers=layers, initial_view_state=routes_view(), tooltip=tooltip,
                              map_provider="carto", map_style=T["map"]),
                     use_container_width=True, height=MAP_HEIGHT)
 
