@@ -84,14 +84,35 @@ Rules:
   (higher first): a truck in a lower tier ranks above any truck in a higher tier, whatever
   their scores.
 - Actions are recommendations for a human operator to approve, never done automatically.
-- Be brief and plain: no jargon, no markdown headings."""
+- Be brief and plain: no jargon, no markdown headings.
+
+What each cause means (decided by signal fusion; explain it, don't re-diagnose it):
+- tracker_fault: tracker dark, driver's phone on route, network healthy. The tracker
+  device has probably failed; the truck itself is where it should be.
+- patchy_coverage: tracker dark, phone on route, network not fully healthy. Coverage
+  is dropping in and out; expect the tracker to reconnect.
+- off_route: the driver's phone is outside the planned route area. The truck has left
+  its route.
+- suspicious: tracker dark AND phone unreachable while the network is healthy. Nothing
+  explains both going silent: possible theft or tampering, a security matter.
+- no_coverage: phone unreachable and a current network outage where the truck was last
+  seen. The outage explains the silence.
+- expected_gap: the truck is inside a planned outage the planner flagged, and it was
+  pre-cooled. The silence is expected; no alarm.
+
+The recommended action:
+- Start from the truck's default_action and keep its meaning. You may only add specifics
+  from the tool results: that the operator calls the driver, or the nearest depot's name
+  for a reroute. Don't replace it with a different plan or add other steps.
+- Never recommend quarantine unless the truck is tier 0 (load already unsafe)."""
 
 INVESTIGATE_PROMPT = """Investigate truck {truck_id}. These checks have already been run for you
 (tool name, arguments and result):
 {facts}
 
-nearest_depot matters for off_route or tier 0 (reroute or quarantine). These results are
-enough for an investigation: reply now, without calling a tool. Only if a check above
+Its cause is {cause} and it is tier {tier}. Its default_action, which your
+recommended_action must start from: "{default_action}".
+These results are enough for an investigation: reply now, without calling a tool. Only if a check above
 returned an error may you call one other tool to fill that gap. Reply with only a JSON object:
 {{"explanation": "2-3 plain sentences: what the signals show and the likely cause",
   "recommended_action": "one short action for the operator to approve",
@@ -417,7 +438,9 @@ def prefetch(truck_id: str, truck: dict) -> list[dict]:
 
 def _llm_investigation(truck_id: str, truck: dict) -> dict:
     evidence = prefetch(truck_id, truck)
-    prompt = INVESTIGATE_PROMPT.format(truck_id=truck_id, facts=facts_json(evidence))
+    prompt = INVESTIGATE_PROMPT.format(truck_id=truck_id, facts=facts_json(evidence),
+                                       cause=truck.get("cause"), tier=truck.get("tier"),
+                                       default_action=truck.get("default_action", ""))
     extra = [f for f in tools.TOOLS if f.__name__ not in PREFETCHED]
 
     def check(text: str) -> dict:
@@ -429,6 +452,8 @@ def _llm_investigation(truck_id: str, truck: dict) -> dict:
         bad = unsupported_numbers(f"{explanation} {action}", evidence) - BAND_WORDS
         if bad:
             raise ValueError(f"LLM used numbers not in any tool result: {sorted(bad)}")
+        if "quarantin" in action.lower() and truck.get("tier") != 0:
+            raise ValueError("LLM recommended quarantine for a truck that is not tier 0")
         confidence = str(reply.get("confidence", "")).lower()
         return {"explanation": explanation, "recommended_action": action,
                 "confidence": confidence if confidence in CONFIDENCE else "medium"}

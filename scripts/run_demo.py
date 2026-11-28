@@ -149,7 +149,8 @@ def format_tick(s: dict) -> str:
         lines.append(f"    event: {e['truck_id']} {e['event']}{detail}")
     for r in s["investigations"]:
         if not r["cached"]:
-            lines.append(f"    agent {r['truck_id']} [{r['mode']}, {r['confidence']}]: {r['explanation']}\n"
+            source = f"{r['mode']} {r['model']}" if r.get("model") else r["mode"]  # which model answered
+            lines.append(f"    agent {r['truck_id']} [{source}, {r['confidence']}]: {r['explanation']}\n"
                          f"        -> {r['recommended_action']}")
     return "\n".join(lines)
 
