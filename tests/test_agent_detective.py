@@ -19,6 +19,9 @@ T07 = {"rank": 2, "truck_id": "T07", "tier": 2, "cause": "off_route", "score": 2
        "last_temp_c": 4.1, "t_min_c": 2, "t_max_c": 8, "spoilage_risk_aud": 12600,
        "security_risk_aud": 12600, "tracker_status": "dark",
        "signals": {"tracker": "dark", "driver_phone": "off_route", "network": "healthy"}}
+T09_SUSPICIOUS = {**T07, "truck_id": "T09", "rank": 1, "tier": 1, "cause": "suspicious", "score": 16500,
+                  "suburb": "Werribee", "default_action": "Escalate to ops + security",
+                  "signals": {"tracker": "dark", "driver_phone": "unreachable", "network": "healthy"}}
 ROUTES = [{"route_id": "R_GEELONG", "circles": [
     {"lat": -37.8136, "lng": 144.9631, "radius_m": 2000, "suburb": "Melbourne"},
     {"lat": -37.865, "lng": 144.83, "radius_m": 2000, "suburb": "Altona North"}]}]
@@ -211,7 +214,7 @@ def test_live_gemini_investigates_t07():
 def test_system_prompt_keeps_countdown_numbers_out_of_explanations():
     p = d.SYSTEM_PROMPT
     assert "don't quote the time left, the $ at risk" in p
-    assert all(f in p for f in d.LIVE_FIELDS if f != "rank")  # every live number, incl. dark minutes
+    assert all(f in p for f in d.LIVE_FIELDS if f not in ("rank", "rank_reason"))  # every live number
     assert "under 30 minutes" in p and "under 60 minutes" in p
 
 
@@ -325,7 +328,7 @@ def test_ask_falls_back_to_top_incidents(gemini):
     gemini(503, 503, 503, 503)
     answer = d.ask("Which trucks need attention?")
     assert answer == ("Offline mode: the agent can't reach the LLM. Top incidents: "
-                      "#2 T07 (off_route): Call driver now, prepare reroute to nearest depot.")
+                      "T07 is #2: tier 2 (other) (off_route). Action: Call driver now, prepare reroute to nearest depot.")
 
 
 def test_template_bands_match_time_left():
@@ -574,3 +577,34 @@ def test_warm_up_without_a_model_or_server_is_harmless(monkeypatch):
     assert d.warm_up_ollama() is None and sent == []  # no OLLAMA_MODEL: nothing sent
     monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:3b")
     assert d.warm_up_ollama() is None  # server error: logged, never raised
+
+
+# ---- rank_reason in prompts and the offline template ----
+
+def test_rank_reason_reaches_investigate_and_chat_prompts(llm, gemini, ollama, monkeypatch, fresh):
+    write_incident(fresh, {**T09_SUSPICIOUS}, {**T07, "rank": 2})
+    calls = llm()
+    d.investigate("T07")
+    assert '"rank_reason":"T07 is #2: tier 2 (other)"' in calls[0]["prompt"]
+    monkeypatch.delenv("LLM_CHAT_PROVIDER")
+    seen = ollama("T09 is first: tier 1 ranks above all tier 2 trucks.")
+    assert d.ask("why is T09 first?") == "T09 is first: tier 1 ranks above all tier 2 trucks."
+    assert '"rank_reason":"T09 is #1: tier 1 (suspicious) ranks above all tier 2 trucks"' in seen[0]["prompt"]
+
+
+def test_offline_template_says_why_and_stays_current(fresh):
+    write_incident(fresh, {**T07, "rank": 1})
+    first = d.investigate("T07", use_llm=False)
+    assert first["explanation"].endswith("Priority: T07 is #1: tier 2 (other).")
+    write_incident(fresh, {**T09_SUSPICIOUS}, {**T07, "rank": 2})
+    again = d.investigate("T07", use_llm=False)  # same cause/tier/band: kept, but rebuilt
+    assert again["cached"] is True
+    assert again["explanation"].endswith("Priority: T07 is #2: tier 2 (other).")
+    assert again["rank_reason"] == "T07 is #2: tier 2 (other)"
+
+
+def test_offline_chat_gives_the_rank_reasons(fresh):
+    write_incident(fresh, {**T09_SUSPICIOUS}, {**T07, "rank": 2})
+    answer = d.ask("What's first?", use_llm=False)
+    assert ("T09 is #1: tier 1 (suspicious) ranks above all tier 2 trucks (suspicious). "
+            "Action: Escalate to ops + security. T07 is #2") in answer

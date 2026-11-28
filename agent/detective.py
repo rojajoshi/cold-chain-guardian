@@ -54,7 +54,7 @@ TIME_BANDS = (60, 30)  # re-investigate when time left crosses these (minutes)
 BAND_WORDS = {str(b) for b in TIME_BANDS}  # "under 30 minutes" is allowed in explanations
 CONFIDENCE = ("high", "medium", "low")
 LIVE_FIELDS = ("worst_case_minutes_left", "spoilage_risk_aud", "security_risk_aud", "score",
-               "rank", "minutes_since_last_reading")
+               "rank", "rank_reason", "minutes_since_last_reading")
 
 SYSTEM_PROMPT = """You are Network Detective, an ops assistant for a refrigerated truck fleet
 (vaccines, insulin, seafood, dairy). When a truck's IoT tracker goes dark you explain the
@@ -93,10 +93,10 @@ PREFETCHED = ("get_truck", "check_network", "verify_driver", "nearest_depot")
 
 # What the prompt shows of each tool result (compact JSON, only what a reply needs).
 # Evidence and the number check keep the full results.
-TRUCK_PROMPT_FIELDS = ("truck_id", "rank", "tier", "cause", "score", "signals", "suburb", "load",
-                       "last_temp_c", "t_max_c", "worst_case_minutes_left", "default_action")
-INCIDENT_PROMPT_FIELDS = ("rank", "truck_id", "tier", "cause", "score", "worst_case_minutes_left",
-                          "suburb", "load", "default_action")
+TRUCK_PROMPT_FIELDS = ("truck_id", "rank", "tier", "cause", "score", "rank_reason", "signals", "suburb",
+                       "load", "last_temp_c", "t_max_c", "worst_case_minutes_left", "default_action")
+INCIDENT_PROMPT_FIELDS = ("rank", "truck_id", "tier", "cause", "score", "rank_reason",
+                          "worst_case_minutes_left", "suburb", "load", "default_action")
 OUTAGE_PROMPT_FIELDS = ("window", "duration_min", "technology", "root_cause")
 WARNING_PROMPT_FIELDS = ("truck_id", "suburb", "minutes_until_outage", "outage_minutes", "action")
 
@@ -397,6 +397,8 @@ def offline_investigation(truck_id: str, truck: dict, reason: str) -> dict:
         explanation = (f"Offline mode: {truck_id}'s tracker is dark near {truck.get('suburb', 'its last position')}, "
                        f"and {CAUSE_TEXT.get(cause, cause)}. Signals: phone {s.get('driver_phone', 'unknown')}, "
                        f"network {s.get('network', 'unknown')}; {safe}.")
+        if truck.get("rank_reason"):
+            explanation += f" Priority: {truck['rank_reason']}."
     return {"truck_id": truck_id, "cause": cause, "explanation": explanation,
             "recommended_action": truck.get("default_action") or "No action needed",
             "confidence": "medium" if cause else "high",
@@ -427,7 +429,10 @@ def investigate(truck_id: str, use_llm: bool = True, now: datetime | None = None
         was_llm = cached["result"]["mode"] == "llm"
         recent = time.monotonic() - cached["at"] < OFFLINE_RETRY_S
         keep = was_llm or not use_llm or recent
-    if keep:
+    if keep and cached["result"]["mode"] == "offline":
+        # instant to rebuild, so the priority line follows the current ranking
+        result = dict(offline_investigation(truck_id, truck, cached["result"]["offline_reason"]), cached=True)
+    elif keep:
         result = dict(cached["result"], cached=True)
     else:
         if not use_llm:
@@ -486,9 +491,9 @@ def offline_answer(question: str, reason: str) -> str:
     data = tools.get_incidents()
     if "error" in data:
         return f"Offline mode: {data['error']}."
-    top = [f"#{i['rank']} {i['truck_id']} ({i['cause']}): {i['default_action']}"
-           for i in data["incidents"][:3]]
-    return "Offline mode: the agent can't reach the LLM. Top incidents: " + "; ".join(top) + "."
+    top = [f"{i.get('rank_reason') or '#' + str(i['rank']) + ' ' + i['truck_id']} ({i['cause']}). "
+           f"Action: {i['default_action']}." for i in data["incidents"][:3]]
+    return "Offline mode: the agent can't reach the LLM. Top incidents: " + " ".join(top)
 
 
 def chat_provider() -> str:

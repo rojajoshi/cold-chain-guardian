@@ -25,7 +25,7 @@ EARTH_RADIUS_KM = 6371.0
 
 INCIDENT_FIELDS = ("rank", "truck_id", "tier", "cause", "score", "worst_case_minutes_left",
                    "default_action", "suburb", "load", "load_value_aud",
-                   "minutes_since_last_reading", "last_temp_c", "signals")
+                   "minutes_since_last_reading", "last_temp_c", "signals", "rank_reason")
 TRUCK_FIELDS = INCIDENT_FIELDS + (
     "route_id", "state", "postcode", "lat", "lng", "tracker_status", "t_min_c", "t_max_c",
     "t_out_c", "p_fail", "p_loss", "spoilage_risk_aud", "security_risk_aud", "eta_by_suburb",
@@ -56,8 +56,13 @@ def _trucks_by_id(name: str) -> dict:
 
 
 def _find_truck(truck_id: str) -> dict:
-    """Newest view of one truck: incidents.json, then fused_state.json, then fleet_state.json."""
-    for name in ("incidents.json", "fused_state.json", "fleet_state.json"):
+    """Newest view of one truck: incidents.json (with its rank_reason), then
+    fused_state.json, then fleet_state.json."""
+    incidents = list(_trucks_by_id("incidents.json").values())
+    for i in incidents:
+        if i["truck_id"] == truck_id:
+            return dict(i, rank_reason=rank_reason(i, incidents))
+    for name in ("fused_state.json", "fleet_state.json"):
         t = _trucks_by_id(name).get(truck_id)
         if t:
             return t
@@ -66,6 +71,36 @@ def _find_truck(truck_id: str) -> dict:
 
 def _pick(d: dict, fields) -> dict:
     return {f: d[f] for f in fields if f in d}
+
+
+TIER_NAMES = {0: "already unsafe", 1: "suspicious", 2: "other"}
+
+
+def _ordinal(n: int) -> str:
+    return {1: "", 2: "2nd ", 3: "3rd "}.get(n, f"{n}th ")
+
+
+def rank_reason(incident: dict, incidents: list[dict]) -> str | None:
+    """Why this incident has its rank, from the ranker's rule (tier first, then score), e.g.
+    "T09 is #1: tier 1 (suspicious) ranks above all tier 2 trucks" or
+    "T07 is #2: highest score among tier 2"."""
+    t, rank = incident.get("tier"), incident.get("rank")
+    if t is None or rank is None:
+        return None
+    same = sorted((i for i in incidents if i.get("tier") == t), key=lambda i: i.get("rank", 0))
+    worse = sorted({i.get("tier") for i in incidents if i.get("tier") is not None and i["tier"] > t})
+    head = f"{incident['truck_id']} is #{rank}: "
+    if len(same) > 1:
+        pos = [i["truck_id"] for i in same].index(incident["truck_id"]) + 1
+        return head + f"{_ordinal(pos)}highest score among tier {t}"
+    reason = f"tier {t} ({TIER_NAMES.get(t, 'other')})"
+    if worse:
+        reason += " ranks above all tier " + " and ".join(str(w) for w in worse) + " trucks"
+    return head + reason
+
+
+def _incidents_with_reasons(incidents: list[dict]) -> list[dict]:
+    return [dict(i, rank_reason=rank_reason(i, incidents)) for i in incidents]
 
 
 def _phone_tail(phone: str | None) -> str | None:
@@ -93,8 +128,9 @@ def get_incidents() -> dict:
     data = _read("incidents.json")
     if data is None:
         return {"error": "no data/incidents.json yet (run the ranker)"}
+    incidents = _incidents_with_reasons(data.get("incidents", []))
     return {"generated_at": data.get("generated_at"),
-            "incidents": [_pick(i, INCIDENT_FIELDS) for i in data.get("incidents", [])]}
+            "incidents": [_pick(i, INCIDENT_FIELDS) for i in incidents]}
 
 
 @tool

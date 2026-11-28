@@ -145,3 +145,31 @@ def test_nearest_depot_picks_closest_with_drive_time(data):
 
 def test_every_tool_has_a_docstring_for_the_llm():
     assert all(t.__doc__ and t.__name__ != "safe" for t in tools.TOOLS)
+
+
+# ---- rank_reason ----
+
+def _inc(truck_id, rank, tier):
+    return {"truck_id": truck_id, "rank": rank, "tier": tier}
+
+
+def test_rank_reason_follows_tier_then_score():
+    fleet = [_inc("T09", 1, 1), _inc("T07", 2, 2), _inc("T04", 3, 2), _inc("T05", 4, 2)]
+    reasons = [tools.rank_reason(i, fleet) for i in fleet]
+    assert reasons == ["T09 is #1: tier 1 (suspicious) ranks above all tier 2 trucks",
+                       "T07 is #2: highest score among tier 2",
+                       "T04 is #3: 2nd highest score among tier 2",
+                       "T05 is #4: 3rd highest score among tier 2"]
+
+
+def test_rank_reason_for_unsafe_and_lone_trucks():
+    fleet = [_inc("T04", 1, 0), _inc("T09", 2, 1), _inc("T07", 3, 2)]
+    assert tools.rank_reason(fleet[0], fleet) == "T04 is #1: tier 0 (already unsafe) ranks above all tier 1 and 2 trucks"
+    assert tools.rank_reason(fleet[2], fleet) == "T07 is #3: tier 2 (other)"
+    assert tools.rank_reason({"truck_id": "T01"}, fleet) is None  # online: no rank
+
+
+def test_incidents_and_truck_carry_rank_reason(data):
+    assert tools.get_incidents()["incidents"][0]["rank_reason"] == "T07 is #2: tier 2 (other)"
+    assert tools.get_truck("T07")["rank_reason"] == "T07 is #2: tier 2 (other)"
+    assert "rank_reason" not in tools.get_truck("T01")  # not an incident
