@@ -18,7 +18,9 @@ Driver phone: the sim scripts Location Verification by swapping the number
   partial     -> +61400002002                 (PARTIAL)
   unreachable -> +61400004224                 (422 UNABLE_TO_LOCATE)
 
-Temperature: fridge OK -> setpoint +/- 0.3 C noise. Setpoint = min(4.0 C, middle of
+Temperature: fridge OK -> setpoint +/- 0.3 C noise, from the truck's own random
+stream (seeded by seed + truck id), so adding or removing trucks never changes
+another truck's readings. Setpoint = min(4.0 C, middle of
 t_min..t_max), so a 0-4 C seafood load sits at 2 C, not on its limit. A precool
 drops it 1 C (vaccines 4 -> 3 C), never below t_min + 0.5 C.
 Fridge failed -> Newton warming each tick, T = T_out - (T_out - T) * exp(-k * dt),
@@ -234,7 +236,6 @@ class Fleet:
     def __init__(self, trucks: list[dict], routes: list[dict], scenario: dict,
                  clock: SimClock, seed: int = 0):
         self.clock = clock
-        self.rng = random.Random(seed)
         routes_by_id = {r["route_id"]: Route(r) for r in routes}
         settings = scenario.get("trucks", {})
         self.trucks = []
@@ -252,6 +253,8 @@ class Fleet:
                 raise ValueError(f"{truck.truck_id}: setpoint must be between t_min_c and t_max_c")
             truck.true_temp_c = truck.setpoint_c
             self.trucks.append(truck)
+        # one noise stream per truck: its readings don't depend on the rest of the fleet
+        self.rngs = {t.truck_id: random.Random(f"{seed}:{t.truck_id}") for t in self.trucks}
         self.events = sorted(scenario.get("events", []), key=lambda e: e["minute"])
         validate_events(self.events, {t.truck_id for t in self.trucks})
         self._by_id = {t.truck_id: t for t in self.trucks}
@@ -278,7 +281,7 @@ class Fleet:
             t.move(dt)
         self._fire(before, self.clock.minute)
         for t in self.trucks:
-            t.update_temp(dt, self.rng)
+            t.update_temp(dt, self.rngs[t.truck_id])
             if not t.tracker_dark:
                 t.take_reading(self.clock.now)
         return self.state()
