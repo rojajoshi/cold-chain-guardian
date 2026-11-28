@@ -289,7 +289,8 @@ def header():
 
 
 def stats(data: dict, incidents: list[dict]):
-    value = sum(i.get("load_value_aud", 0) for i in incidents)
+    # an expected gap is a pre-cooled truck inside a planned outage: silent, but not at risk
+    value = sum(i.get("load_value_aud", 0) for i in incidents if i.get("cause") != "expected_gap")
     urgent = sum(1 for i in incidents if (i.get("worst_case_minutes_left") or 1e9) <= 60)
     tiles = [
         (str(len(incidents)), "trucks dark"),
