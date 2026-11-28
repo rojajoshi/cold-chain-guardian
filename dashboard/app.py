@@ -39,6 +39,7 @@ THEMES = {
         "page": "#0F1115", "text": "#E8EAED", "muted": "#8B929C", "card": "#1A1D23",
         "border": "#262A31", "line": "#2C3038", "inset": "#23272F", "inset_text": "#E8EAED",
         "chip_text": "#C9CED6", "shadow": "rgba(0,0,0,0.25)", "map": pdk.map_styles.CARTO_DARK,
+        "top_tint": "rgba(245,158,91,0.06)",
         "status": {
             "unsafe": ("#3A1D20", "#FF7A75"), "suspicious": ("#2A2142", "#B9A2FF"),
             "off_route": ("#3A2618", "#FFA766"), "tracker_fault": ("#38301A", "#FFD25E"),
@@ -51,6 +52,7 @@ THEMES = {
         "page": "#F7F5F2", "text": "#1F2328", "muted": "#8A8F98", "card": "#FFFFFF",
         "border": "#EFEBE5", "line": "#ECE8E2", "inset": "#FFFFFF", "inset_text": "#1F2328",
         "chip_text": "#4B5058", "shadow": "rgba(31,35,40,0.06)", "map": pdk.map_styles.CARTO_LIGHT,
+        "top_tint": "rgba(245,158,91,0.10)",
         "status": {
             "unsafe": ("#FDE2E1", "#D63F3A"), "suspicious": ("#EDE7FB", "#6D4BD8"),
             "off_route": ("#FFE8D6", "#D9661F"), "tracker_fault": ("#FFF4CC", "#A67C00"),
@@ -67,10 +69,14 @@ T = THEMES["light"]  # the active colour set, chosen in main()
 def css(t: dict) -> str:
     return f"""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap');
-.stApp, .stApp p, .stApp div, .stApp label, .stApp input, .stApp button p {{
-    font-family:'Fredoka', 'Segoe UI', sans-serif;}}
-.stApp {{background-color:{t['page']}; color:{t['text']};}}
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap');
+.stApp, .stApp p, .stApp div, .stApp label, .stApp input, .stApp textarea, .stApp li,
+.stApp h1, .stApp h2, .stApp h3, .stApp button p {{
+    font-family:'Manrope', 'Segoe UI', system-ui, sans-serif;}}
+/* soft off-white page; a faint warm tint fades out behind the title */
+.stApp {{background-color:{t['page']}; color:{t['text']};
+    background-image:linear-gradient(180deg, {t['top_tint']} 0, transparent 220px);
+    background-repeat:no-repeat;}}
 [data-testid="stHeader"] {{background:transparent;}}
 [data-testid="stMarkdownContainer"], [data-testid="stWidgetLabel"] p {{color:{t['text']};}}
 [data-testid="stTextInput"] input {{background:{t['card']}; color:{t['text']}; border-color:{t['border']};}}
@@ -81,12 +87,13 @@ def css(t: dict) -> str:
 .card {{background:{t['card']}; border:1px solid {t['border']}; border-radius:22px; padding:18px 20px;
        margin-bottom:14px; box-shadow:0 8px 24px {t['shadow']};}}
 .section {{display:flex; justify-content:space-between; align-items:baseline; margin:4px 2px 10px;}}
-.section b {{font-size:1.2rem; font-weight:600;}}
+.section b {{font-size:1.15rem; font-weight:700; letter-spacing:-0.01em;}}
 .section span {{color:{t['muted']}; font-size:0.8rem;}}
-.hello {{font-size:2.3rem; font-weight:600; line-height:1.1;}}
+.hello {{font-size:2.2rem; font-weight:800; line-height:1.1; letter-spacing:-0.025em;}}
 .sub {{color:{t['muted']}; font-size:0.9rem; margin-top:4px;}}
 .stat {{border-radius:16px; padding:10px 14px; margin-bottom:10px;}}
-.stat .n {{font-size:1.35rem; font-weight:700;}}
+.stat .n {{font-size:1.35rem; font-weight:800; letter-spacing:-0.01em; font-variant-numeric:tabular-nums;
+           white-space:nowrap;}}
 .stat .l {{font-size:0.8rem; opacity:0.8;}}
 .icon {{display:inline-flex; align-items:center; justify-content:center; width:46px; height:46px;
        border-radius:14px; font-size:1.4rem; flex-shrink:0;}}
@@ -96,9 +103,10 @@ def css(t: dict) -> str:
 .row .title {{font-weight:600;}}
 .row .meta {{color:{t['muted']}; font-size:0.8rem; margin-top:2px;}}
 .tag {{display:inline-block; border-radius:999px; padding:3px 10px; font-size:0.72rem; font-weight:600;}}
-.time {{font-weight:700; font-size:0.95rem; white-space:nowrap;}}
+.time {{font-weight:700; font-size:0.95rem; white-space:nowrap; font-variant-numeric:tabular-nums;}}
 .hero {{border-radius:20px; padding:14px 16px; margin-bottom:12px;}}
-.hero .big {{font-size:1.9rem; font-weight:800; line-height:1;}}
+.hero .big {{font-size:1.85rem; font-weight:800; line-height:1; letter-spacing:-0.02em;
+             font-variant-numeric:tabular-nums;}}
 .hero .label {{font-size:0.8rem; opacity:0.75;}}
 .inset {{background:{t['inset']}; color:{t['inset_text']}; border-radius:14px; padding:10px 12px;}}
 .muted {{color:{t['muted']}; font-size:0.85rem;}}
