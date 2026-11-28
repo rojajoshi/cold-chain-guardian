@@ -4,6 +4,8 @@ Run: python -m streamlit run dashboard/app.py
 Reads data/incidents.json (written by `python -m core.ranker`).
 If that file doesn't exist yet it shows data/sample_incidents.json with a warning.
 Opens in light mode; the Dark mode switch (top right) changes the colour set.
+The data sections re-read the files every REFRESH_S seconds (Streamlit fragments,
+so only they redraw, no full-page reload); the refresh button reloads everything.
 """
 import json
 import math
@@ -15,6 +17,7 @@ import streamlit as st
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 MAP_HEIGHT = 520  # tall enough to sit beside the action list
+REFRESH_S = 2  # the data sections re-read the files this often
 
 # Per status: label and icon. Tier 0 (already unsafe) overrides the cause.
 STATUS = {
@@ -99,10 +102,21 @@ def css(t: dict) -> str:
 
 
 def load_incidents() -> tuple[dict, bool]:
-    """(data, is_sample). Never swaps in the sample silently."""
+    """(data, is_sample). Never swaps in the sample silently.
+
+    The ranker replaces incidents.json while we read it every few seconds; if a
+    read fails (file being replaced), the last good copy is shown instead.
+    """
     real = DATA / "incidents.json"
     if real.exists():
-        return json.loads(real.read_text()), False
+        try:
+            data = json.loads(real.read_text())
+        except (OSError, ValueError):
+            if "last_incidents" in st.session_state:
+                return st.session_state["last_incidents"], False
+            raise
+        st.session_state["last_incidents"] = data
+        return data, False
     return json.loads((DATA / "sample_incidents.json").read_text()), True
 
 
@@ -150,13 +164,28 @@ def html(block: str):
 
 # ---------------------------------------------------------------- columns
 
-def header(data: dict, incidents: list[dict]):
-    """Title and sim time on the left; a small refresh button and the dark mode switch on the right."""
-    now = sim_time(data, incidents)
+@st.fragment(run_every=REFRESH_S)
+def sample_warning():
+    if load_incidents()[1]:
+        st.warning("Showing SAMPLE data: run `python -m core.ranker` to write data/incidents.json.")
+
+
+@st.fragment(run_every=REFRESH_S)
+def title_and_clock():
+    data, _ = load_incidents()
+    now = sim_time(data, data.get("incidents", []))
     when = now.strftime("%A %d %b, %I:%M %p") if now else ""
+    st.markdown(f'<div class="hello">Cold-Chain Guardian</div><div class="sub">{when} (sim time)</div>',
+                unsafe_allow_html=True)
+
+
+def header():
+    """Title and sim time on the left (refreshing); a small refresh button and the
+    dark mode switch on the right. The controls stay outside the fragments so they
+    rerun the whole page (the theme's CSS is set there)."""
     title, controls = st.columns([5, 1.3], vertical_alignment="center")
-    title.markdown(f'<div class="hello">Cold-Chain Guardian</div><div class="sub">{when} (sim time)</div>',
-                   unsafe_allow_html=True)
+    with title:
+        title_and_clock()
     with controls:
         refresh, mode = st.columns([1, 2.4], vertical_alignment="center")
         refresh.button(":material/refresh:", help="Refresh")
@@ -290,13 +319,18 @@ def main():
     T = THEMES["dark" if st.session_state.get("dark_mode", False) else "light"]
     html(css(T))
 
-    data, is_sample = load_incidents()
+    sample_warning()
+    header()
+    live_columns()
+    agent_panel()
+
+
+@st.fragment(run_every=REFRESH_S)
+def live_columns():
+    """The three data columns, redrawn from the files every REFRESH_S seconds."""
+    data, _ = load_incidents()
     incidents = data.get("incidents", [])
     warnings = data.get("planned_outage_warnings", [])
-    if is_sample:
-        st.warning("Showing SAMPLE data: run `python -m core.ranker` to write data/incidents.json.")
-
-    header(data, incidents)
     left, middle, right = st.columns([1.15, 1.75, 1.6], gap="medium")
     with left:
         stats(data, incidents)
@@ -306,8 +340,6 @@ def main():
         fleet_map(incidents)
     with right:
         action_list(incidents)
-
-    agent_panel()
 
 
 main()
