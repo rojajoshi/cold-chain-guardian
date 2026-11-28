@@ -21,7 +21,8 @@ if str(ROOT) not in sys.path:  # `streamlit run dashboard/app.py` only puts dash
     sys.path.insert(0, str(ROOT))
 DATA = ROOT / "data"
 MAP_HEIGHT = 520  # tall enough to sit beside the action list
-MAP_ZOOM = 9  # fits the Melbourne-Geelong routes in the middle column
+MAP_ZOOM = 8.55  # fits the Melbourne-Geelong routes in the middle column, with room at the edges
+MAP_EAST_NUDGE = 0.03  # degrees east of the routes' centre, so Melbourne and Footscray aren't cut off
 REFRESH_S = 2  # the data sections re-read the files this often
 PHONE_TTL_S = 60  # a dark truck's phone area (Telstra Location Retrieval) is re-asked this often
 
@@ -48,10 +49,11 @@ THEMES = {
         "stats": [("#38301A", "#FFD25E"), ("#3A1D20", "#FF7A75"), ("#3A2618", "#FFA766"), ("#1C3324", "#7FD69A")],
         "precool": ("#18263D", "#8CB8FF"), "clear": ("#1C3324", "#7FD69A"), "agent": "#2A2142",
     },
+    # light map: Carto Voyager (CARTO_ROAD), clearer streets and suburb names than Positron
     "light": {
         "page": "#F7F5F2", "text": "#1F2328", "muted": "#8A8F98", "card": "#FFFFFF",
         "border": "#EFEBE5", "line": "#ECE8E2", "inset": "#FFFFFF", "inset_text": "#1F2328",
-        "chip_text": "#4B5058", "shadow": "rgba(31,35,40,0.06)", "map": pdk.map_styles.CARTO_LIGHT,
+        "chip_text": "#4B5058", "shadow": "rgba(31,35,40,0.06)", "map": pdk.map_styles.CARTO_ROAD,
         "top_tint": "rgba(245,158,91,0.10)",
         "status": {
             "unsafe": ("#FDE2E1", "#D63F3A"), "suspicious": ("#EDE7FB", "#6D4BD8"),
@@ -175,9 +177,10 @@ def routes_view() -> pdk.ViewState:
     """Start centred on the routes (Melbourne to Geelong), from data/routes.json."""
     circles = [c for r in read_json("routes.json", []) for c in r.get("circles", [])]
     if not circles:
-        return pdk.ViewState(latitude=-37.98, longitude=144.65, zoom=MAP_ZOOM)
+        return pdk.ViewState(latitude=-37.98, longitude=144.65 + MAP_EAST_NUDGE, zoom=MAP_ZOOM)
     lats, lngs = [c["lat"] for c in circles], [c["lng"] for c in circles]
-    return pdk.ViewState(latitude=(min(lats) + max(lats)) / 2, longitude=(min(lngs) + max(lngs)) / 2,
+    return pdk.ViewState(latitude=(min(lats) + max(lats)) / 2,
+                         longitude=(min(lngs) + max(lngs)) / 2 + MAP_EAST_NUDGE,
                          zoom=MAP_ZOOM)
 
 
