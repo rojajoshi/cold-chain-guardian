@@ -4,17 +4,26 @@ Run: python -m streamlit run dashboard/app.py
 Reads data/incidents.json (written by `python -m core.ranker`).
 If that file doesn't exist yet it shows data/sample_incidents.json with a warning.
 Opens in light mode; the Dark mode switch (top right) changes the colour set.
+The data sections re-read the files every REFRESH_S seconds (Streamlit fragments,
+so only they redraw, no full-page reload); the refresh button reloads everything.
 """
 import json
 import math
+import sys
 from datetime import datetime
 from pathlib import Path
 
 import pydeck as pdk
 import streamlit as st
 
-DATA = Path(__file__).resolve().parent.parent / "data"
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:  # `streamlit run dashboard/app.py` only puts dashboard/ on the path
+    sys.path.insert(0, str(ROOT))
+DATA = ROOT / "data"
 MAP_HEIGHT = 520  # tall enough to sit beside the action list
+MAP_ZOOM = 9  # fits the Melbourne-Geelong routes in the middle column
+REFRESH_S = 2  # the data sections re-read the files this often
+PHONE_TTL_S = 60  # a dark truck's phone area (Telstra Location Retrieval) is re-asked this often
 
 # Per status: label and icon. Tier 0 (already unsafe) overrides the cause.
 STATUS = {
@@ -29,7 +38,7 @@ THEMES = {
     "dark": {
         "page": "#0F1115", "text": "#E8EAED", "muted": "#8B929C", "card": "#1A1D23",
         "border": "#262A31", "line": "#2C3038", "inset": "#23272F", "inset_text": "#E8EAED",
-        "chip_text": "#C9CED6", "shadow": "rgba(0,0,0,0.25)", "map": "mapbox://styles/mapbox/dark-v9",
+        "chip_text": "#C9CED6", "shadow": "rgba(0,0,0,0.25)", "map": pdk.map_styles.CARTO_DARK,
         "status": {
             "unsafe": ("#3A1D20", "#FF7A75"), "suspicious": ("#2A2142", "#B9A2FF"),
             "off_route": ("#3A2618", "#FFA766"), "tracker_fault": ("#38301A", "#FFD25E"),
@@ -41,7 +50,7 @@ THEMES = {
     "light": {
         "page": "#F7F5F2", "text": "#1F2328", "muted": "#8A8F98", "card": "#FFFFFF",
         "border": "#EFEBE5", "line": "#ECE8E2", "inset": "#FFFFFF", "inset_text": "#1F2328",
-        "chip_text": "#4B5058", "shadow": "rgba(31,35,40,0.06)", "map": "mapbox://styles/mapbox/light-v9",
+        "chip_text": "#4B5058", "shadow": "rgba(31,35,40,0.06)", "map": pdk.map_styles.CARTO_LIGHT,
         "status": {
             "unsafe": ("#FDE2E1", "#D63F3A"), "suspicious": ("#EDE7FB", "#6D4BD8"),
             "off_route": ("#FFE8D6", "#D9661F"), "tracker_fault": ("#FFF4CC", "#A67C00"),
@@ -99,10 +108,21 @@ def css(t: dict) -> str:
 
 
 def load_incidents() -> tuple[dict, bool]:
-    """(data, is_sample). Never swaps in the sample silently."""
+    """(data, is_sample). Never swaps in the sample silently.
+
+    The ranker replaces incidents.json while we read it every few seconds; if a
+    read fails (file being replaced), the last good copy is shown instead.
+    """
     real = DATA / "incidents.json"
     if real.exists():
-        return json.loads(real.read_text()), False
+        try:
+            data = json.loads(real.read_text())
+        except (OSError, ValueError):
+            if "last_incidents" in st.session_state:
+                return st.session_state["last_incidents"], False
+            raise
+        st.session_state["last_incidents"] = data
+        return data, False
     return json.loads((DATA / "sample_incidents.json").read_text()), True
 
 
@@ -135,6 +155,24 @@ def sim_time(data: dict, incidents: list[dict]) -> datetime | None:
         return None
 
 
+def read_json(name: str, default):
+    """A data file, or default if it's missing or being replaced right now."""
+    try:
+        return json.loads((DATA / name).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def routes_view() -> pdk.ViewState:
+    """Start centred on the routes (Melbourne to Geelong), from data/routes.json."""
+    circles = [c for r in read_json("routes.json", []) for c in r.get("circles", [])]
+    if not circles:
+        return pdk.ViewState(latitude=-37.98, longitude=144.65, zoom=MAP_ZOOM)
+    lats, lngs = [c["lat"] for c in circles], [c["lng"] for c in circles]
+    return pdk.ViewState(latitude=(min(lats) + max(lats)) / 2, longitude=(min(lngs) + max(lngs)) / 2,
+                         zoom=MAP_ZOOM)
+
+
 def rgb(hex_colour: str) -> list[int]:
     h = hex_colour.lstrip("#")
     return [int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)]
@@ -148,15 +186,101 @@ def html(block: str):
     st.markdown(block, unsafe_allow_html=True)
 
 
+
+# ---------------------------------------------------------------- agent (Network Detective)
+
+OFFLINE_PREFIX = "Offline mode: "
+EXAMPLES = ["Why is T03 offline?", "Which trucks hit a planned outage today?",
+            "What if T07 stays dark another hour?"]
+
+
+def latest_decisions() -> dict:
+    """truck_id -> latest decision-log line (C7). Empty if there's no log yet."""
+    from agent import decision_log  # noqa: PLC0415
+
+    try:
+        return decision_log.latest_decisions()
+    except (OSError, ValueError):
+        return {}
+
+
+def decision_for(incident: dict, decisions: dict) -> dict | None:
+    """The agent's decision for this incident, only if it is about the truck's current cause."""
+    d = decisions.get(incident["truck_id"])
+    if not d or d.get("cause") != incident.get("cause"):
+        return None
+    offline = d.get("explanation", "").startswith(OFFLINE_PREFIX)
+    return {**d, "offline": offline,
+            "text": d.get("explanation", "")[len(OFFLINE_PREFIX):] if offline else d.get("explanation", "")}
+
+
+def state_tag(d: dict) -> str:
+    """Small tag: approved / rejected / needs approval (nothing if no approval is needed)."""
+    if d.get("approved") is True:
+        bg, fg = T["clear"]
+        return f'<span class="tag" style="background:{bg}; color:{fg}">Approved</span>'
+    if d.get("approved") is False:
+        bg, fg = T["status"]["unsafe"]
+        return f'<span class="tag" style="background:{bg}; color:{fg}">Rejected</span>'
+    if d.get("needs_approval"):
+        bg, fg = T["status"]["off_route"]
+        return f'<span class="tag" style="background:{bg}; color:{fg}">Needs approval</span>'
+    return ""
+
+
+def offline_tag(d: dict) -> str:
+    if not d.get("offline"):
+        return ""
+    return (f'<span class="tag" style="background:transparent; color:{T["muted"]}; '
+            f'border:1px solid {T["border"]}; font-weight:500">offline mode</span>')
+
+
+def _approve(truck_id: str, approved: bool):
+    from agent import decision_log  # noqa: PLC0415
+
+    data, _ = load_incidents()
+    try:  # stamped with the sim time, like the decisions themselves
+        decision_log.record_approval(truck_id, approved, now=sim_time(data, data.get("incidents", [])))
+    except ValueError:  # the decision was replaced in the meantime
+        st.toast(f"No current decision for {truck_id} to approve.")
+
+
+def approval_buttons(d: dict, where: str):
+    """Approve / Reject for a pending decision that needs approval; nothing otherwise."""
+    if not d.get("needs_approval") or d.get("approved") is not None:
+        return
+    key = f"{where}_{d['truck_id']}_{d['timestamp']}"
+    yes, no = st.columns(2)
+    yes.button("Approve", key=f"approve_{key}", on_click=_approve, args=(d["truck_id"], True),
+               use_container_width=True)
+    no.button("Reject", key=f"reject_{key}", on_click=_approve, args=(d["truck_id"], False),
+              use_container_width=True)
+
+
 # ---------------------------------------------------------------- columns
 
-def header(data: dict, incidents: list[dict]):
-    """Title and sim time on the left; a small refresh button and the dark mode switch on the right."""
-    now = sim_time(data, incidents)
+@st.fragment(run_every=REFRESH_S)
+def sample_warning():
+    if load_incidents()[1]:
+        st.warning("Showing SAMPLE data: run `python -m core.ranker` to write data/incidents.json.")
+
+
+@st.fragment(run_every=REFRESH_S)
+def title_and_clock():
+    data, _ = load_incidents()
+    now = sim_time(data, data.get("incidents", []))
     when = now.strftime("%A %d %b, %I:%M %p") if now else ""
+    st.markdown(f'<div class="hello">Cold-Chain Guardian</div><div class="sub">{when} (sim time)</div>',
+                unsafe_allow_html=True)
+
+
+def header():
+    """Title and sim time on the left (refreshing); a small refresh button and the
+    dark mode switch on the right. The controls stay outside the fragments so they
+    rerun the whole page (the theme's CSS is set there)."""
     title, controls = st.columns([5, 1.3], vertical_alignment="center")
-    title.markdown(f'<div class="hello">Cold-Chain Guardian</div><div class="sub">{when} (sim time)</div>',
-                   unsafe_allow_html=True)
+    with title:
+        title_and_clock()
     with controls:
         refresh, mode = st.columns([1, 2.4], vertical_alignment="center")
         refresh.button(":material/refresh:", help="Refresh")
@@ -165,7 +289,8 @@ def header(data: dict, incidents: list[dict]):
 
 
 def stats(data: dict, incidents: list[dict]):
-    value = sum(i.get("load_value_aud", 0) for i in incidents)
+    # an expected gap is a pre-cooled truck inside a planned outage: silent, but not at risk
+    value = sum(i.get("load_value_aud", 0) for i in incidents if i.get("cause") != "expected_gap")
     urgent = sum(1 for i in incidents if (i.get("worst_case_minutes_left") or 1e9) <= 60)
     tiles = [
         (str(len(incidents)), "trucks dark"),
@@ -181,7 +306,7 @@ def stats(data: dict, incidents: list[dict]):
             f'<div class="n">{num}</div><div class="l">{label}</div></div>', unsafe_allow_html=True)
 
 
-def top_priority(incidents: list[dict]):
+def top_priority(incidents: list[dict], decisions: dict):
     section("Top priority", "handle this first")
     if not incidents:
         bg, fg = T["clear"]
@@ -190,20 +315,29 @@ def top_priority(incidents: list[dict]):
         return
     i = incidents[0]
     label, bg, fg = status_of(i)
+    d = decision_for(i, decisions)
+    if d:
+        agent = (f'<div class="inset" style="margin-top:10px; font-size:0.9rem"><b>{d["action"]}</b>'
+                 f'<div style="font-size:0.82rem; margin-top:6px; opacity:0.85">{d["text"]}</div>'
+                 f'<div style="margin-top:8px">{state_tag(d)} {offline_tag(d)}</div></div>')
+    else:
+        agent = f'<div class="inset" style="margin-top:10px; font-size:0.9rem">{i.get("default_action", "")}</div>'
     html(f"""
 <div class="hero" style="background:{bg}; color:{fg}">
   <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px">
     <div><div style="font-size:1.25rem; font-weight:700">{i['truck_id']} · {label}</div>
          <div style="font-size:0.85rem; margin-top:2px">{i.get('load', '')} · ${i.get('load_value_aud', 0):,}
-           · {i.get('suburb', '')}</div></div>
+           · {i.get('suburb', '')}{network_tag(i)}</div></div>
     <div style="text-align:right"><div class="big">{fmt_minutes(i.get('worst_case_minutes_left'))}</div>
          <div class="label">until unsafe</div></div>
   </div>
-  <div class="inset" style="margin-top:10px; font-size:0.9rem">{i.get('default_action', '')}</div>
+  {agent}
 </div>""")
+    if d:
+        approval_buttons(d, "top")
 
 
-def action_list(incidents: list[dict]):
+def action_list(incidents: list[dict], decisions: dict):
     section("Today's actions", f"{len(incidents)} trucks, worst first")
     if not incidents:
         html('<div class="card muted">Nothing to do right now.</div>')
@@ -211,13 +345,17 @@ def action_list(incidents: list[dict]):
     rows = []
     for i in incidents:
         label, bg, fg = status_of(i)
+        d = decision_for(i, decisions)
+        agent = (f'<div class="meta" style="margin-top:4px">Agent: {d["action"]} {state_tag(d)} {offline_tag(d)}</div>'
+                 if d else "")
         rows.append(f"""
 <div class="row">
   <div style="width:5px; align-self:stretch; border-radius:4px; background:{fg}"></div>
   <div class="main">
     <div class="title">#{i.get('rank', '-')} {i['truck_id']} · {i.get('default_action', '')}</div>
     <div class="meta">{i.get('load', '')} · ${i.get('load_value_aud', 0):,}
-      · {i.get('suburb', '')} · dark {i.get('minutes_since_last_reading', '-')} min</div>
+      · {i.get('suburb', '')} · dark {i.get('minutes_since_last_reading', '-')} min{network_tag(i)}</div>
+    {agent}
   </div>
   <div style="text-align:right">
     <span class="tag" style="background:{bg}; color:{fg}">{label}</span>
@@ -227,17 +365,84 @@ def action_list(incidents: list[dict]):
     html(f'<div class="card">{"".join(rows)}</div>')
 
 
+def network_unknown(incident: dict) -> bool:
+    """Fusion couldn't get the network state: either "unknown" in the signals, or
+    the "network check failed, assumed healthy" warning it adds when it falls back."""
+    if (incident.get("signals") or {}).get("network") == "unknown":
+        return True
+    return any("network check failed" in w for w in incident.get("fusion_warnings") or [])
+
+
+def network_tag(incident: dict) -> str:
+    if not network_unknown(incident):
+        return ""
+    return (f'<span class="tag" style="background:{T["inset"]}; color:{T["muted"]}; '
+            f'border:1px solid {T["border"]}; margin-left:6px">network status unknown</span>')
+
+
+@st.cache_data(ttl=PHONE_TTL_S, show_spinner=False)
+def phone_area(truck_id: str) -> dict | None:
+    """The driver's phone area from Location Retrieval (agent tool), or None when the
+    status isn't "ok" (e.g. "unknown") or the check failed. Cached, so the API is
+    asked at most once a minute per truck, not on every refresh."""
+    from agent import tools as agent_tools  # noqa: PLC0415
+
+    r = agent_tools.locate_phone(truck_id)
+    if r.get("status") != "ok" or r.get("lat") is None or r.get("lng") is None:
+        return None
+    return {"lat": r["lat"], "lng": r["lng"], "radius_m": r.get("radius_m") or 1000}
+
+
 def fleet_map(incidents: list[dict]):
-    section("Where they are", "colour = status")
-    points = [{"lat": i["lat"], "lng": i["lng"], "color": rgb(status_of(i)[2])}
-              for i in incidents if i.get("lat") is not None and i.get("lng") is not None]
-    if not points:
+    """Every truck (data/fleet_state.json): online ones in a neutral colour, dark ones
+    in their status colour, plus the route lines, depots and, for dark trucks, the
+    driver's phone area when Location Retrieval knows it."""
+    section("Where they are", "colour = status, grey = online")
+    by_id = {i["truck_id"]: i for i in incidents}
+    fleet = read_json("fleet_state.json", None) or incidents  # sample mode: incidents only
+    trucks, phones = [], []
+    for t in fleet:
+        if t.get("lat") is None or t.get("lng") is None:
+            continue
+        incident = by_id.get(t["truck_id"])
+        dark = t.get("tracker_status", "dark") == "dark" or incident is not None
+        if incident:
+            label, _, fg = status_of(incident)
+        else:
+            label, fg = ("Dark" if dark else "Online"), (T["status"]["other"][1] if dark else T["muted"])
+        trucks.append({"lat": t["lat"], "lng": t["lng"], "color": rgb(fg), "title": t["truck_id"],
+                       "load": t.get("load", ""), "status": label})
+        area = phone_area(t["truck_id"]) if dark else None
+        if area:
+            phones.append({**area, "color": rgb(fg) + [40], "line": rgb(fg) + [160],
+                           "title": f"{t['truck_id']} driver's phone", "load": "",
+                           "status": f"within ~{area['radius_m']:,} m"})
+    if not trucks:
         html('<div class="card muted">No truck positions in this data.</div>')
         return
-    layer = pdk.Layer("ScatterplotLayer", points, get_position=["lng", "lat"], get_fill_color="color",
-                      get_radius=1500, radius_min_pixels=6)
-    view = pdk.ViewState(latitude=-37.95, longitude=144.62, zoom=8.3)
-    st.pydeck_chart(pdk.Deck(layers=[layer], initial_view_state=view, map_style=T["map"]),
+    routes = [{"path": [[c["lng"], c["lat"]] for c in r.get("circles", [])]}
+              for r in read_json("routes.json", [])]
+    depots = [{"lat": d["lat"], "lng": d["lng"], "title": d.get("name", d.get("depot_id", "")),
+               "load": "", "status": "Depot"} for d in read_json("depots.json", [])]
+    line, card = rgb(T["muted"]) + [150], rgb(T["card"])
+    layers = [
+        pdk.Layer("PathLayer", routes, get_path="path", get_color=line, get_width=60,
+                  width_min_pixels=3, pickable=False),
+        pdk.Layer("ScatterplotLayer", phones, get_position=["lng", "lat"], get_radius="radius_m",
+                  get_fill_color="color", get_line_color="line", stroked=True, line_width_min_pixels=1,
+                  pickable=True),
+        pdk.Layer("ScatterplotLayer", depots, get_position=["lng", "lat"], get_radius=900,
+                  radius_min_pixels=6, get_fill_color=card, get_line_color=line, stroked=True,
+                  line_width_min_pixels=2, pickable=True),
+        pdk.Layer("ScatterplotLayer", trucks, get_position=["lng", "lat"], get_fill_color="color",
+                  get_radius=1500, radius_min_pixels=6, pickable=True),
+    ]
+    tooltip = {"html": "<b>{title}</b><br/>{load}<br/>{status}",
+               "style": {"backgroundColor": T["card"], "color": T["text"], "fontSize": "12px",
+                         "borderRadius": "10px", "border": f"1px solid {T['border']}"}}
+    # Carto basemaps (Positron / Dark Matter) are free and need no Mapbox token
+    st.pydeck_chart(pdk.Deck(layers=layers, initial_view_state=routes_view(), tooltip=tooltip,
+                             map_provider="carto", map_style=T["map"]),
                     use_container_width=True, height=MAP_HEIGHT)
 
 
@@ -258,28 +463,73 @@ def precool(warnings: list[dict]):
 </div>""")
 
 
-def agent_panel():
-    """Placeholder for the AI agent (Network Detective, Roja's part).
+def ask_agent(question: str):
+    """Ask the agent (agent.detective.ask) and keep the exchange in this session's chat."""
+    from agent import detective  # noqa: PLC0415
 
-    To wire it in: replace the disabled input with st.chat_input(...) and send
-    the question plus data/incidents.json to the agent in agent/detective.py.
-    """
-    section("Network Detective", "AI agent · coming soon")
-    examples = ["Why is T03 offline?", "Which trucks hit a planned outage today?",
-                "What if T07 stays dark another hour?"]
-    chips = "".join(f'<span class="tag" style="background:{T["inset"]}; color:{T["chip_text"]}; '
-                    f'border:1px solid {T["border"]}; margin:0 6px 6px 0">{q}</span>' for q in examples)
-    html(f"""
+    with st.spinner("Network Detective is looking into it…"):
+        try:
+            answer = detective.ask(question)
+        except Exception as e:  # noqa: BLE001 - the chat must never break the dashboard
+            answer = f"Sorry, the agent hit an error: {e}"
+    st.session_state.setdefault("chat", []).append((question, answer))
+
+
+def chat():
+    html("""
 <div class="card">
-  <div class="row" style="border-bottom:none; padding-top:0">
+  <div class="row" style="border-bottom:none; padding:0">
     <div class="main"><div class="title">Ask about any truck</div>
       <div class="meta">The agent explains each decision in plain English and answers
       questions about the fleet.</div></div>
   </div>
-  <div style="margin-top:6px">{chips}</div>
 </div>""")
-    st.text_input("Ask the agent", placeholder="Agent not connected yet…",
-                  disabled=True, label_visibility="collapsed")
+    for col, q in zip(st.columns(len(EXAMPLES)), EXAMPLES):
+        if col.button(q, key=f"example_{q}", use_container_width=True):
+            ask_agent(q)
+    for q, a in st.session_state.get("chat", [])[-6:]:
+        with st.chat_message("user"):
+            st.markdown(q)
+        with st.chat_message("assistant"):
+            st.markdown(a)
+    with st.container():  # inside a container the input stays in the panel, not pinned to the page bottom
+        question = st.chat_input("Ask the agent about a truck or the fleet")
+    if question:
+        ask_agent(question)
+        st.rerun()
+
+
+@st.fragment(run_every=REFRESH_S)
+def pending_approvals():
+    """Decisions that need approval, other than the top priority (it has its own buttons)."""
+    data, _ = load_incidents()
+    decisions = latest_decisions()
+    waiting = [(i, d) for i in data.get("incidents", [])[1:]
+               if (d := decision_for(i, decisions)) and d.get("needs_approval")]
+    if not waiting:
+        html('<div class="card muted">No other decisions need approval.</div>')
+        return
+    for i, d in waiting:
+        label, bg, fg = status_of(i)
+        html(f"""
+<div class="card" style="padding:12px 16px; margin-bottom:8px">
+  <div class="title" style="font-weight:600">#{i.get('rank', '-')} {i['truck_id']} · {d['action']}</div>
+  <div class="meta" style="color:{T['muted']}; font-size:0.8rem; margin-top:4px">{d['text']}</div>
+  <div style="margin-top:6px"><span class="tag" style="background:{bg}; color:{fg}">{label}</span>
+    {state_tag(d)} {offline_tag(d)}</div>
+</div>""")
+        approval_buttons(d, "list")
+
+
+def agent_panel():
+    """Network Detective: chat with the agent, and approve the actions it recommends."""
+    section("Network Detective", "AI agent · recommendations need a human OK")
+    talk, approvals = st.columns([1.6, 1], gap="medium")
+    with talk:
+        chat()
+    with approvals:
+        section("Approvals", "reroutes, escalations, quarantines")
+        pending_approvals()
 
 
 def main():
@@ -290,24 +540,28 @@ def main():
     T = THEMES["dark" if st.session_state.get("dark_mode", False) else "light"]
     html(css(T))
 
-    data, is_sample = load_incidents()
+    sample_warning()
+    header()
+    live_columns()
+    agent_panel()
+
+
+@st.fragment(run_every=REFRESH_S)
+def live_columns():
+    """The three data columns, redrawn from the files every REFRESH_S seconds."""
+    data, _ = load_incidents()
     incidents = data.get("incidents", [])
     warnings = data.get("planned_outage_warnings", [])
-    if is_sample:
-        st.warning("Showing SAMPLE data: run `python -m core.ranker` to write data/incidents.json.")
-
-    header(data, incidents)
+    decisions = latest_decisions()
     left, middle, right = st.columns([1.15, 1.75, 1.6], gap="medium")
     with left:
         stats(data, incidents)
-        top_priority(incidents)
+        top_priority(incidents, decisions)
         precool(warnings)
     with middle:
         fleet_map(incidents)
     with right:
-        action_list(incidents)
-
-    agent_panel()
+        action_list(incidents, decisions)
 
 
 main()

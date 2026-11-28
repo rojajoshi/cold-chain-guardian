@@ -24,7 +24,7 @@ def data(tmp_path, monkeypatch):
     monkeypatch.setattr(d, "_sleep", lambda s: None)
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.delenv("LLM_FALLBACK_MODEL", raising=False)
-    monkeypatch.setattr(d, "_generate", lambda model, system, prompt, fns: GOOD_REPLY)
+    monkeypatch.setattr(d, "_generate", lambda model, system, prompt, fns, **kw: GOOD_REPLY)
     return tmp_path
 
 

@@ -42,6 +42,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from core.files import replace_retrying
+
 DATA = Path(__file__).resolve().parent.parent / "data"
 TZ = ZoneInfo("Australia/Melbourne")
 
@@ -292,7 +294,7 @@ def write_fleet_state(state: list[dict], path: Path | str = DATA / "fleet_state.
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(state, f, indent=2)
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)  # retried while a reader (the dashboard) has it open
     except BaseException:
         os.unlink(tmp)
         raise

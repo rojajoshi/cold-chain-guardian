@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from core.files import replace_retrying
 from core.risk_model import score_truck
 
 DATA = Path(__file__).resolve().parent.parent / "data"
@@ -46,7 +47,7 @@ def write_incidents(incidents: list[dict], path: Path | str = DATA / "incidents.
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(result, f, indent=2)
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)  # retried while a reader (the dashboard) has it open
     except BaseException:
         os.unlink(tmp)
         raise
