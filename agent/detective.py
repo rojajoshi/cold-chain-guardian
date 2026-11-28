@@ -16,8 +16,9 @@ Re-investigation rule (keeps us inside free-tier rate limits): a truck is sent
 to the LLM again only when its cause or tier changes, or its worst-case time
 left crosses 60 or 30 min. Otherwise the last explanation is kept, and only the
 countdown numbers (time left, $ at risk) are refreshed from the risk model.
-ask() always calls an LLM: by default the local Ollama model (LLM_CHAT_PROVIDER),
-so chat never uses Gemini quota.
+ask() always calls an LLM, fast: facts gathered first, one request with no tools,
+15 s per model; by default the local Ollama model (LLM_CHAT_PROVIDER), and with
+gemini, Ollama only as a fallback if OLLAMA_FOR_CHAT.
 
 Fallback: LLM_MODEL, then each model in LLM_FALLBACK_MODEL (comma-separated;
 each retried once after 2 s on 503/429), then OLLAMA_MODEL on the local Ollama
@@ -44,7 +45,8 @@ DEFAULT_MODEL = "gemini-3.6-flash"
 MAX_TOOL_CALLS = 6
 RETRY_STATUS = (429, 503)  # retried once per model
 RETRY_DELAY_S = 2
-REQUEST_TIMEOUT_MS = 60_000
+REQUEST_TIMEOUT_MS = 60_000  # per investigate request
+CHAT_TIMEOUT_MS = 15_000  # per chat request: an operator is waiting
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 OLLAMA_TIMEOUT_S = 180  # a 7-8B model on a laptop CPU can take a while
 OLLAMA_KEEP_ALIVE = "30m"  # keep the model loaded between calls (Ollama's default is 5m)
@@ -133,8 +135,10 @@ def gemini_models() -> list[str]:
     return list(dict.fromkeys([model_name(), *fallback_models()]))
 
 
-def _generate(model: str, system: str, prompt: str, fns: list) -> str:
-    """One Gemini request with automatic function calling over fns. Returns the reply text.
+def _generate(model: str, system: str, prompt: str, fns: list,
+              timeout_ms: int = REQUEST_TIMEOUT_MS) -> str:
+    """One Gemini request with automatic function calling over fns (none if empty).
+    Returns the reply text.
 
     The SDK's own retries are off so our retry rule (in _call_llm) is the only one.
     """
@@ -142,11 +146,11 @@ def _generate(model: str, system: str, prompt: str, fns: list) -> str:
     from google.genai import types  # noqa: PLC0415
 
     client = genai.Client(api_key=api_key(), http_options=types.HttpOptions(
-        timeout=REQUEST_TIMEOUT_MS, retry_options=types.HttpRetryOptions(attempts=1)))
+        timeout=timeout_ms, retry_options=types.HttpRetryOptions(attempts=1)))
     resp = client.models.generate_content(
         model=model, contents=prompt,
         config=types.GenerateContentConfig(
-            system_instruction=system, tools=fns, temperature=0.2,
+            system_instruction=system, tools=fns or None, temperature=0.2,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(
                 maximum_remote_calls=MAX_TOOL_CALLS)))
     if not resp.text:
@@ -213,11 +217,13 @@ def llm_configured() -> bool:
 
 
 def _call_llm(system: str, prompt: str, evidence: list, fns: list | None = None,
-              check=lambda text: text, providers=PROVIDERS, json_reply: bool = False):
+              check=lambda text: text, providers=PROVIDERS, json_reply: bool = False,
+              timeout_ms: int = REQUEST_TIMEOUT_MS, retry: bool = True):
     """Ask the LLM chain; returns (check(reply), model label), e.g. (dict, "gemini-3.6-flash").
 
     gemini: LLM_MODEL, then each LLM_FALLBACK_MODEL, recording every tool call into
-    evidence; each model gets one retry after RETRY_DELAY_S on 503/429.
+    evidence; each model gets one retry after RETRY_DELAY_S on 503/429 (retry=False:
+    straight on to the next model). timeout_ms applies to each Gemini request.
     ollama: OLLAMA_MODEL on the local API, once, no tools.
     check validates the reply (e.g. JSON + number guard) and raises if it is bad;
     a bad reply moves on to the next model, like an error. Raises the last error
@@ -236,13 +242,13 @@ def _call_llm(system: str, prompt: str, evidence: list, fns: list | None = None,
             evidence[:] = base  # drop tool calls from a failed attempt
             try:
                 if provider == "gemini":
-                    text = _generate(model, system, prompt, _recording(evidence, fns))
+                    text = _generate(model, system, prompt, _recording(evidence, fns), timeout_ms=timeout_ms)
                 else:
                     text = _ollama_generate(model, system, prompt, json_reply)
             except Exception as e:  # noqa: BLE001 - any failure moves us down the chain
                 last = e
                 log.warning("LLM %s attempt %d failed: %s", label, attempt, str(e)[:200])
-                if provider == "gemini" and attempt == 1 and _retryable(e):
+                if provider == "gemini" and retry and attempt == 1 and _retryable(e):
                     _sleep(RETRY_DELAY_S)
                     continue
                 break
@@ -485,11 +491,6 @@ def clear_cache():
 
 # ---------------------------------------------------------------- chat
 
-ASK_PROMPT = """An operator asks: {question}
-
-Use the tools to look up what you need (get_incidents is a good start), then answer in at
-most 4 short sentences."""
-
 ASK_FACTS_PROMPT = """An operator asks: {question}
 
 Facts from the tools (tool name, arguments and result):
@@ -521,41 +522,47 @@ def chat_provider() -> str:
     return value
 
 
+def ollama_for_chat() -> bool:
+    """OLLAMA_FOR_CHAT (default false): with LLM_CHAT_PROVIDER=gemini, try Ollama after
+    the Gemini models. Off by default: a slow local model would keep the operator
+    waiting, and the offline answer is instant."""
+    return (os.getenv("OLLAMA_FOR_CHAT") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def chat_facts(question: str) -> list[dict]:
-    """Evidence for a chat answer without tools (Ollama): the incident list, the
-    pre-cool warnings and every truck the question names."""
+    """Evidence for a chat answer, gathered up front (no tools): the incident list with
+    rank reasons, the pre-cool warnings and every truck the question names."""
     calls = [("get_incidents", {}), ("get_precool_warnings", {})]
     calls += [("get_truck", {"truck_id": t}) for t in dict.fromkeys(re.findall(r"\bT\d{2}\b", question.upper()))]
     return [{"tool": name, "args": args, "result": getattr(tools, name)(**args)} for name, args in calls]
 
 
 def ask(question: str, use_llm: bool = True) -> str:
-    """Answer an ops question for the dashboard chat. Always calls an LLM when it can.
+    """Answer an ops question for the dashboard chat, fast.
 
-    LLM_CHAT_PROVIDER=ollama (default): Ollama with the facts gathered up front,
-    never Gemini. LLM_CHAT_PROVIDER=gemini: the Gemini chain with tools, then Ollama.
-    use_llm=False, nothing configured or every model failing gives an offline answer.
+    The facts are gathered first (chat_facts) and sent in ONE request, no tools.
+    LLM_CHAT_PROVIDER=gemini: each Gemini model once, CHAT_TIMEOUT_MS each, no
+    same-model retry (429 or timeout -> next model), then Ollama only if
+    OLLAMA_FOR_CHAT, then the offline answer. LLM_CHAT_PROVIDER=ollama (default):
+    Ollama, then the offline answer. use_llm=False or nothing configured: offline.
     """
     if not use_llm:
         return offline_answer(question, "LLM off")
-    order = ["gemini", "ollama"] if chat_provider() == "gemini" else ["ollama"]
-    last: Exception | None = None
-    for provider in order:
-        if provider == "gemini":
-            evidence: list = []
-            prompt = ASK_PROMPT.format(question=question)
-        else:
-            evidence = chat_facts(question)
-            prompt = ASK_FACTS_PROMPT.format(question=question, facts=facts_json(evidence))
+    if chat_provider() == "gemini":
+        providers = ("gemini", "ollama") if ollama_for_chat() else ("gemini",)
+    else:
+        providers = ("ollama",)
+    evidence = chat_facts(question)
+    prompt = ASK_FACTS_PROMPT.format(question=question, facts=facts_json(evidence))
 
-        def check(text: str, evidence=evidence) -> str:
-            bad = unsupported_numbers(text, evidence + [{"question": question}])
-            if bad:
-                raise ValueError(f"LLM used numbers not in any tool result: {sorted(bad)}")
-            return text.strip()
-        try:
-            return _call_llm(SYSTEM_PROMPT, prompt, evidence, check=check, providers=(provider,))[0]
-        except Exception as e:  # noqa: BLE001 - not configured, down, bad reply...
-            last = e
-    log.warning("Chat answer fell back to offline mode: %s", str(last)[:200])
-    return offline_answer(question, str(last))
+    def check(text: str) -> str:
+        bad = unsupported_numbers(text, evidence + [{"question": question}])
+        if bad:
+            raise ValueError(f"LLM used numbers not in any tool result: {sorted(bad)}")
+        return text.strip()
+    try:
+        return _call_llm(SYSTEM_PROMPT, prompt, evidence, fns=[], check=check, providers=providers,
+                         timeout_ms=CHAT_TIMEOUT_MS, retry=False)[0]
+    except Exception as e:  # noqa: BLE001 - not configured, quota, timeout, bad reply...
+        log.warning("Chat answer fell back to offline mode: %s", str(e)[:200])
+        return offline_answer(question, str(e))

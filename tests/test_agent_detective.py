@@ -48,6 +48,7 @@ def fresh(tmp_path, monkeypatch):
     monkeypatch.delenv("OLLAMA_MODEL", raising=False)  # never a real Ollama from .env in tests
     monkeypatch.delenv("LLM_CHAT_PROVIDER", raising=False)
     monkeypatch.delenv("OLLAMA_FOR_INVESTIGATE", raising=False)
+    monkeypatch.delenv("OLLAMA_FOR_CHAT", raising=False)
     monkeypatch.setattr(tools, "DATA", tmp_path)
     (tmp_path / "depots.json").write_text(json.dumps(DEPOTS))
     (tmp_path / "routes.json").write_text(json.dumps(ROUTES))
@@ -73,7 +74,7 @@ def llm(monkeypatch):
     monkeypatch.setenv("LLM_CHAT_PROVIDER", "gemini")  # these chat tests are about Gemini
 
     def setup(reply=GOOD_REPLY, use_tools=()):
-        def fake(model, system, prompt, fns):
+        def fake(model, system, prompt, fns, **kw):
             by_name = {f.__name__: f for f in fns}
             for name, args in use_tools:
                 by_name[name](**args)
@@ -187,9 +188,9 @@ def test_ask_always_calls_the_llm(llm):
 
 
 def test_ask_may_repeat_numbers_from_the_question(llm):
-    llm(reply="If T07 stays dark another 60 minutes it passes 74.9 minutes of safe time soon after.",
-        use_tools=(("get_truck", {"truck_id": "T07"}),))
-    assert d.ask("What if T07 stays dark another 60 minutes?")
+    reply = "If T07 stays dark another 60 minutes it passes 74.9 minutes of safe time soon after."
+    llm(reply=reply)  # 74.9 is in T07's prefetched facts, 60 in the question
+    assert d.ask("What if T07 stays dark another 60 minutes?") == reply
 
 
 def test_model_from_env(monkeypatch):
@@ -250,9 +251,12 @@ def gemini(monkeypatch):
     def setup(*script):
         steps = list(script)
 
-        def fake(model, system, prompt, fns):
+        def fake(model, system, prompt, fns, **kw):
             log["models"].append(model)
-            {f.__name__: f for f in fns}["get_precool_warnings"]()  # an extra tool call per attempt
+            log.setdefault("kw", []).append(kw)
+            by_name = {f.__name__: f for f in fns}
+            if "get_precool_warnings" in by_name:  # investigate: an extra tool call per attempt
+                by_name["get_precool_warnings"]()
             step = steps.pop(0)
             if isinstance(step, int):
                 raise FakeAPIError(step)
@@ -480,7 +484,8 @@ def test_ollama_chat_answer_gets_the_number_check(gemini, ollama, monkeypatch):
     assert d.ask("How long has T07 got?").startswith("Offline mode")
 
 
-def test_gemini_chat_falls_back_to_ollama(gemini, ollama):
+def test_gemini_chat_falls_back_to_ollama_when_allowed(gemini, ollama, monkeypatch):
+    monkeypatch.setenv("OLLAMA_FOR_CHAT", "true")
     log = gemini(400, 400)
     ollama("T07 is off route near Altona North.")
     assert d.ask("Why is T07 offline?") == "T07 is off route near Altona North."
@@ -632,8 +637,9 @@ def test_investigate_without_gemini_key_goes_offline_even_with_ollama_set(gemini
     assert r["mode"] == "offline" and r["offline_reason"].startswith("no LLM configured") and seen == []
 
 
-def test_chat_still_falls_back_to_ollama_with_the_flag_off(gemini, ollama, monkeypatch):
+def test_chat_flag_is_separate_from_the_investigate_flag(gemini, ollama, monkeypatch):
     monkeypatch.delenv("OLLAMA_FOR_INVESTIGATE")
+    monkeypatch.setenv("OLLAMA_FOR_CHAT", "true")
     gemini(400, 400)
     ollama("T07 is off route near Altona North.")
     assert d.ask("Why is T07 offline?") == "T07 is off route near Altona North."
@@ -644,3 +650,42 @@ def test_chat_still_falls_back_to_ollama_with_the_flag_off(gemini, ollama, monke
 def test_ollama_for_investigate_values(monkeypatch, value, on):
     monkeypatch.setenv("OLLAMA_FOR_INVESTIGATE", value)
     assert d.ollama_for_investigate() is on
+
+
+
+# ---- fast chat: facts first, one call, 15 s, no same-model retry ----
+
+def test_chat_is_one_call_with_prefetched_facts_and_no_tools(llm, fresh):
+    write_incident(fresh, {**T09_SUSPICIOUS}, {**T07, "rank": 2})
+    calls = llm(reply="T09 is first: tier 1 (suspicious) ranks above all tier 2 trucks.")
+    assert d.ask("why is T09 first?") == "T09 is first: tier 1 (suspicious) ranks above all tier 2 trucks."
+    (call,) = calls
+    assert call["tools"] == []  # no tool round trips
+    assert '"rank_reason":"T09 is #1: tier 1 (suspicious) ranks above all tier 2 trucks"' in call["prompt"]
+    assert '"get_precool_warnings"' in call["prompt"] and '"tool":"get_truck","args":{"truck_id":"T09"}' in call["prompt"]
+
+
+def test_chat_uses_the_short_timeout_and_never_retries_a_model(gemini):
+    log = gemini(429, 504)  # main quota, backup timeout
+    answer = d.ask("Which trucks need attention?")
+    assert answer.startswith("Offline mode")
+    assert log["models"] == ["main-model", "backup-model"] and log["sleeps"] == []
+    assert [kw["timeout_ms"] for kw in log["kw"]] == [d.CHAT_TIMEOUT_MS] * 2 == [15_000] * 2
+
+
+def test_chat_skips_ollama_by_default_with_gemini(gemini, ollama):
+    gemini(429, 429)
+    seen = ollama("should not be asked")
+    assert d.ask("Why is T07 offline?").startswith("Offline mode") and seen == []
+
+
+def test_investigate_keeps_the_long_timeout(gemini):
+    log = gemini(GOOD_REPLY)
+    d.investigate("T07")
+    assert log["kw"][0]["timeout_ms"] == d.REQUEST_TIMEOUT_MS == 60_000
+
+
+@pytest.mark.parametrize("value, on", [("true", True), ("1", True), ("", False), ("false", False)])
+def test_ollama_for_chat_values(monkeypatch, value, on):
+    monkeypatch.setenv("OLLAMA_FOR_CHAT", value)
+    assert d.ollama_for_chat() is on
