@@ -5,7 +5,8 @@ Each tick:
   planner      -> pre-cool warnings (C6) + gaps      data/expected_gaps.json
   fusion       -> cause + signals (C2)               data/fused_state.json
   ranker       -> ranked incidents (C3), with the warnings and simulated $ saved
-                  (a warned load counts once the sim has pre-cooled it)
+                  (a warned load counts once the sim has pre-cooled it, and
+                  keeps counting inside its outage)
                                                      data/incidents.json
   agent        -> investigates the top 3, logs new decisions (C7)
                                                      data/decision_log.jsonl
@@ -116,7 +117,8 @@ class Demo:
         fusion_s = time.perf_counter() - started
 
         incidents = ranker.rank(fused)
-        saved = savings.dollars_saved(incidents, warnings, precooled=precooled,
+        in_outage = {t["truck_id"] for t in flagged if t.get("planned_outage_flagged")}
+        saved = savings.dollars_saved(incidents, warnings, precooled=precooled, in_outage=in_outage,
                                       load_values={t["truck_id"]: t["load_value_aud"] for t in trucks})
         ranker.write_incidents(incidents, self.data / "incidents.json", warnings=warnings,
                                dollars_saved=saved, generated_at=now)
