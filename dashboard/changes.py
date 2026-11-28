@@ -1,9 +1,10 @@
-"""What changed on the dashboard, for the demo: tile deltas.
+"""What changed on the dashboard, for the demo: tile deltas and approval toasts.
 
 Plain functions (no Streamlit calls) so they can be tested; app.py keeps the
 state in st.session_state and shows the results. Nothing here knows about a
 particular truck, cause or amount: everything comes from the live data.
 """
+from agent import decision_log, savings
 
 
 def money(aud: float) -> str:
@@ -40,3 +41,40 @@ def delta_text(change: float, is_money: bool) -> str:
 def delta_is_good(change: float, up_is_good: bool) -> bool:
     return (change > 0) == up_is_good
 
+
+# ---------------------------------------------------------------- approvals
+
+def short_action(action: str) -> str:
+    """The first clause of an action: "Call driver now, prepare reroute..." -> "Call driver now"."""
+    for sep in (",", ";", " - ", ":"):
+        action = action.split(sep)[0]
+    return action.strip().rstrip(".")
+
+
+def approval_message(truck_id: str, action: str, approved: bool, saved_before: int, saved_after: int) -> str:
+    name = short_action(action)
+    if not approved:
+        return f"{truck_id} {name} rejected"
+    diff = saved_after - saved_before
+    gained = f": +{money(diff)} protected" if diff > 0 else ""
+    return f"✅ {truck_id} {name} approved{gained}"
+
+
+def saved_now(data: dict) -> int:
+    """Simulated $ saved for the incidents on screen and the decision log as it is now.
+
+    Only the difference before / after a click is used, so the same inputs go in
+    both times (the ranker's own figure also knows which loads were pre-cooled).
+    """
+    return savings.dollars_saved(data.get("incidents", []), data.get("planned_outage_warnings", []))
+
+
+def record(truck_id: str, approved: bool, data: dict, now=None) -> str:
+    """Record the operator's Approve / Reject for truck_id; returns the toast text.
+
+    Raises ValueError (from decision_log) if the truck has no current decision.
+    """
+    action = decision_log.latest_decisions().get(truck_id, {}).get("action", "action")
+    before = saved_now(data)
+    decision_log.record_approval(truck_id, approved, now=now)
+    return approval_message(truck_id, action, approved, before, saved_now(data))

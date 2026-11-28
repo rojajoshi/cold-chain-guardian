@@ -250,11 +250,10 @@ def offline_tag(d: dict) -> str:
 
 
 def _approve(truck_id: str, approved: bool):
-    from agent import decision_log  # noqa: PLC0415
-
+    """Record the click and say what it did, with the $ it protected (if any)."""
     data, _ = load_incidents()
     try:  # stamped with the sim time, like the decisions themselves
-        decision_log.record_approval(truck_id, approved, now=sim_time(data, data.get("incidents", [])))
+        st.toast(changes.record(truck_id, approved, data, now=sim_time(data, data.get("incidents", []))))
     except ValueError:  # the decision was replaced in the meantime
         st.toast(f"No current decision for {truck_id} to approve.")
 
