@@ -13,6 +13,7 @@ data/fleet_state.json
 data/fused_state.json
 data/incidents.json
 data/decision_log.jsonl
+data/decision_log.prev.jsonl
 data/expected_gaps.json
 
 # Local data / logs
