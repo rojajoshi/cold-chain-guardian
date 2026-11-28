@@ -46,6 +46,7 @@ RETRY_DELAY_S = 2
 REQUEST_TIMEOUT_MS = 60_000
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 OLLAMA_TIMEOUT_S = 180  # a 7-8B model on a laptop CPU can take a while
+OLLAMA_KEEP_ALIVE = "30m"  # keep the model loaded between calls (Ollama's default is 5m)
 PROVIDERS = ("gemini", "ollama")  # tried in this order, then the offline template
 DEFAULT_CHAT_PROVIDER = "ollama"  # dashboard chat stays off the Gemini quota
 OFFLINE_RETRY_S = 60  # an offline result is kept this long before trying the LLM again
@@ -160,7 +161,8 @@ def _ollama_generate(model: str, system: str, prompt: str, json_reply: bool) -> 
     """One request to the local Ollama API (no tools: the facts are in the prompt)."""
     import requests  # noqa: PLC0415
 
-    body = {"model": model, "stream": False, "options": {"temperature": 0.2},
+    body = {"model": model, "stream": False, "keep_alive": OLLAMA_KEEP_ALIVE,
+            "options": {"temperature": 0.2},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
     if json_reply:
         body["format"] = "json"
@@ -170,6 +172,27 @@ def _ollama_generate(model: str, system: str, prompt: str, json_reply: bool) -> 
     if not text.strip():
         raise RuntimeError("Ollama returned no text")
     return text
+
+
+def warm_up_ollama() -> float | None:
+    """Load OLLAMA_MODEL into memory now (an empty prompt generates nothing), so the
+    first real call doesn't pay the load time. Returns the seconds it took, or None
+    if no model is set or Ollama can't be reached (logged, never raises)."""
+    model = ollama_model()
+    if not model:
+        return None
+    import requests  # noqa: PLC0415
+
+    start = time.perf_counter()
+    try:
+        resp = requests.post(f"{ollama_url()}/api/generate",
+                             json={"model": model, "prompt": "", "keep_alive": OLLAMA_KEEP_ALIVE},
+                             timeout=OLLAMA_TIMEOUT_S)
+        resp.raise_for_status()
+    except Exception as e:  # noqa: BLE001 - the demo goes on; calls fall back as usual
+        log.warning("Ollama warm-up for %s failed: %s", model, str(e)[:200])
+        return None
+    return time.perf_counter() - start
 
 
 def llm_configured() -> bool:

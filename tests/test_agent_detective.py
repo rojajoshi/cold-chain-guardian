@@ -530,3 +530,47 @@ def test_chat_facts_list_incidents_with_tier_and_score(gemini, ollama, monkeypat
     prompt = seen[0]["prompt"]
     assert '"rank":2,"truck_id":"T07","tier":2,"cause":"off_route","score":25200' in prompt
     assert '"signals"' not in prompt.split('"get_incidents"')[1].split("\n")[0]  # incident rows stay short
+
+
+# ---- Ollama keep-alive + warm-up ----
+
+def _fake_post(monkeypatch, sent, fail=False):
+    import requests
+
+    class Resp:
+        def raise_for_status(self):
+            if fail:
+                raise requests.HTTPError("404 model not found")
+
+        def json(self):
+            return {"message": {"content": OLLAMA_REPLY}, "response": ""}
+
+    def post(url, json, timeout):
+        sent.append({"url": url, "body": json})
+        return Resp()
+    monkeypatch.setattr(requests, "post", post)
+
+
+def test_every_ollama_request_keeps_the_model_loaded(monkeypatch):
+    sent = []
+    _fake_post(monkeypatch, sent)
+    d._ollama_generate("qwen2.5:3b", "sys", "prompt", json_reply=True)
+    assert sent[0]["body"]["keep_alive"] == "30m"
+
+
+def test_warm_up_loads_the_model_with_an_empty_prompt(monkeypatch):
+    sent = []
+    _fake_post(monkeypatch, sent)
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:3b")
+    assert d.warm_up_ollama() >= 0
+    (req,) = sent
+    assert req["url"].endswith("/api/generate")
+    assert req["body"] == {"model": "qwen2.5:3b", "prompt": "", "keep_alive": "30m"}
+
+
+def test_warm_up_without_a_model_or_server_is_harmless(monkeypatch):
+    sent = []
+    _fake_post(monkeypatch, sent, fail=True)
+    assert d.warm_up_ollama() is None and sent == []  # no OLLAMA_MODEL: nothing sent
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:3b")
+    assert d.warm_up_ollama() is None  # server error: logged, never raised

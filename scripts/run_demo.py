@@ -21,7 +21,8 @@ first at that moment, so the window would jump around.
 Fusion calls the Telstra sandbox for dark trucks (one network lookup per suburb
 per tick); on an expired token it falls back to recorded / known answers.
 The agent only calls the LLM when a truck's cause, tier or time band changed;
---no-llm uses the offline template throughout.
+--no-llm uses the offline template throughout. With OLLAMA_MODEL set, the model
+is loaded first (warm-up) so the first Ollama call doesn't pay the load time.
 
 Each run starts a fresh decision log; the previous run's log is moved to
 data/decision_log.prev.jsonl (replacing the one before it).
@@ -161,6 +162,11 @@ def main(argv: list[str] | None = None):
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="    %(levelname)s %(name)s: %(message)s")
 
+    if not a.no_llm and detective.ollama_model():
+        took = detective.warm_up_ollama()
+        print(f"Ollama {detective.ollama_model()} "
+              + (f"loaded in {took:.1f}s (kept {detective.OLLAMA_KEEP_ALIVE})" if took is not None
+                 else "warm-up failed, calls will fall back as usual"))
     demo = Demo(use_llm=not a.no_llm, seed=a.seed)
     if demo.prev_log:
         print(f"Previous decision log moved to {demo.prev_log}")
