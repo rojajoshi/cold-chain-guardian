@@ -17,6 +17,7 @@ import streamlit as st
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 MAP_HEIGHT = 520  # tall enough to sit beside the action list
+MAP_ZOOM = 9  # fits the Melbourne-Geelong routes in the middle column
 REFRESH_S = 2  # the data sections re-read the files this often
 
 # Per status: label and icon. Tier 0 (already unsafe) overrides the cause.
@@ -32,7 +33,7 @@ THEMES = {
     "dark": {
         "page": "#0F1115", "text": "#E8EAED", "muted": "#8B929C", "card": "#1A1D23",
         "border": "#262A31", "line": "#2C3038", "inset": "#23272F", "inset_text": "#E8EAED",
-        "chip_text": "#C9CED6", "shadow": "rgba(0,0,0,0.25)", "map": "mapbox://styles/mapbox/dark-v9",
+        "chip_text": "#C9CED6", "shadow": "rgba(0,0,0,0.25)", "map": pdk.map_styles.CARTO_DARK,
         "status": {
             "unsafe": ("#3A1D20", "#FF7A75"), "suspicious": ("#2A2142", "#B9A2FF"),
             "off_route": ("#3A2618", "#FFA766"), "tracker_fault": ("#38301A", "#FFD25E"),
@@ -44,7 +45,7 @@ THEMES = {
     "light": {
         "page": "#F7F5F2", "text": "#1F2328", "muted": "#8A8F98", "card": "#FFFFFF",
         "border": "#EFEBE5", "line": "#ECE8E2", "inset": "#FFFFFF", "inset_text": "#1F2328",
-        "chip_text": "#4B5058", "shadow": "rgba(31,35,40,0.06)", "map": "mapbox://styles/mapbox/light-v9",
+        "chip_text": "#4B5058", "shadow": "rgba(31,35,40,0.06)", "map": pdk.map_styles.CARTO_LIGHT,
         "status": {
             "unsafe": ("#FDE2E1", "#D63F3A"), "suspicious": ("#EDE7FB", "#6D4BD8"),
             "off_route": ("#FFE8D6", "#D9661F"), "tracker_fault": ("#FFF4CC", "#A67C00"),
@@ -147,6 +148,24 @@ def sim_time(data: dict, incidents: list[dict]) -> datetime | None:
         return datetime.fromisoformat(stamp)
     except (TypeError, ValueError):
         return None
+
+
+def read_json(name: str, default):
+    """A data file, or default if it's missing or being replaced right now."""
+    try:
+        return json.loads((DATA / name).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def routes_view() -> pdk.ViewState:
+    """Start centred on the routes (Melbourne to Geelong), from data/routes.json."""
+    circles = [c for r in read_json("routes.json", []) for c in r.get("circles", [])]
+    if not circles:
+        return pdk.ViewState(latitude=-37.98, longitude=144.65, zoom=MAP_ZOOM)
+    lats, lngs = [c["lat"] for c in circles], [c["lng"] for c in circles]
+    return pdk.ViewState(latitude=(min(lats) + max(lats)) / 2, longitude=(min(lngs) + max(lngs)) / 2,
+                         zoom=MAP_ZOOM)
 
 
 def rgb(hex_colour: str) -> list[int]:
@@ -265,8 +284,9 @@ def fleet_map(incidents: list[dict]):
         return
     layer = pdk.Layer("ScatterplotLayer", points, get_position=["lng", "lat"], get_fill_color="color",
                       get_radius=1500, radius_min_pixels=6)
-    view = pdk.ViewState(latitude=-37.95, longitude=144.62, zoom=8.3)
-    st.pydeck_chart(pdk.Deck(layers=[layer], initial_view_state=view, map_style=T["map"]),
+    # Carto basemaps (Positron / Dark Matter) are free and need no Mapbox token
+    st.pydeck_chart(pdk.Deck(layers=[layer], initial_view_state=routes_view(),
+                             map_provider="carto", map_style=T["map"]),
                     use_container_width=True, height=MAP_HEIGHT)
 
 
