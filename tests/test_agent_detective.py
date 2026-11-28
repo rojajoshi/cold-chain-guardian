@@ -43,6 +43,7 @@ def fresh(tmp_path, monkeypatch):
     d.clear_cache()
     mock_telstra(monkeypatch)
     monkeypatch.delenv("OLLAMA_MODEL", raising=False)  # never a real Ollama from .env in tests
+    monkeypatch.delenv("LLM_CHAT_PROVIDER", raising=False)
     monkeypatch.setattr(tools, "DATA", tmp_path)
     (tmp_path / "depots.json").write_text(json.dumps(DEPOTS))
     (tmp_path / "routes.json").write_text(json.dumps(ROUTES))
@@ -65,6 +66,7 @@ def llm(monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.setenv("LLM_MODEL", "main-model")
     monkeypatch.delenv("LLM_FALLBACK_MODEL", raising=False)
+    monkeypatch.setenv("LLM_CHAT_PROVIDER", "gemini")  # these chat tests are about Gemini
 
     def setup(reply=GOOD_REPLY, use_tools=()):
         def fake(model, system, prompt, fns):
@@ -238,6 +240,7 @@ def gemini(monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.setenv("LLM_MODEL", "main-model")
     monkeypatch.setenv("LLM_FALLBACK_MODEL", "backup-model")
+    monkeypatch.setenv("LLM_CHAT_PROVIDER", "gemini")
     monkeypatch.setattr(d, "_sleep", lambda s: log["sleeps"].append(s))
 
     def setup(*script):
@@ -444,3 +447,43 @@ def test_ollama_request_format(monkeypatch):
     assert body["model"] == "llama3.1:8b" and body["stream"] is False and body["format"] == "json"
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
     assert sent["timeout"] == d.OLLAMA_TIMEOUT_S
+
+
+# ---- chat provider ----
+
+def test_chat_defaults_to_ollama_and_never_touches_gemini(gemini, ollama, monkeypatch):
+    monkeypatch.delenv("LLM_CHAT_PROVIDER")
+    log = gemini()
+    seen = ollama("T07 is off route near Altona North; Laverton North cold store is 7 min away.")
+    answer = d.ask("Why is T07 offline?")
+    assert "Laverton" in answer and log["models"] == []
+    (req,) = seen
+    assert req["json"] is False and '"get_incidents"' in req["prompt"] and '"T07"' in req["prompt"]
+
+
+def test_ollama_chat_failure_gives_offline_answer_not_gemini(gemini, ollama, monkeypatch):
+    monkeypatch.delenv("LLM_CHAT_PROVIDER")
+    log = gemini(GOOD_REPLY)
+    ollama(ConnectionError("Ollama is not running"))
+    assert d.ask("What's happening?").startswith("Offline mode") and log["models"] == []
+
+
+def test_ollama_chat_answer_gets_the_number_check(gemini, ollama, monkeypatch):
+    monkeypatch.delenv("LLM_CHAT_PROVIDER")
+    gemini()
+    ollama("T07 has about 3 hours 47 minutes left.")  # 47 is in no fact
+    assert d.ask("How long has T07 got?").startswith("Offline mode")
+
+
+def test_gemini_chat_falls_back_to_ollama(gemini, ollama):
+    log = gemini(400, 400)
+    ollama("T07 is off route near Altona North.")
+    assert d.ask("Why is T07 offline?") == "T07 is off route near Altona North."
+    assert log["models"] == ["main-model", "backup-model"]
+
+
+def test_unknown_chat_provider_means_ollama(monkeypatch):
+    monkeypatch.setenv("LLM_CHAT_PROVIDER", "openai")
+    assert d.chat_provider() == "ollama"
+    monkeypatch.setenv("LLM_CHAT_PROVIDER", " Gemini ")
+    assert d.chat_provider() == "gemini"

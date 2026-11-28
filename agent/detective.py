@@ -16,7 +16,8 @@ Re-investigation rule (keeps us inside free-tier rate limits): a truck is sent
 to the LLM again only when its cause or tier changes, or its worst-case time
 left crosses 60 or 30 min. Otherwise the last explanation is kept, and only the
 countdown numbers (time left, $ at risk) are refreshed from the risk model.
-ask() always calls the LLM.
+ask() always calls an LLM: by default the local Ollama model (LLM_CHAT_PROVIDER),
+so chat never uses Gemini quota.
 
 Fallback: LLM_MODEL, then each model in LLM_FALLBACK_MODEL (comma-separated;
 each retried once after 2 s on 503/429), then OLLAMA_MODEL on the local Ollama
@@ -46,6 +47,7 @@ REQUEST_TIMEOUT_MS = 60_000
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 OLLAMA_TIMEOUT_S = 180  # a 7-8B model on a laptop CPU can take a while
 PROVIDERS = ("gemini", "ollama")  # tried in this order, then the offline template
+DEFAULT_CHAT_PROVIDER = "ollama"  # dashboard chat stays off the Gemini quota
 OFFLINE_RETRY_S = 60  # an offline result is kept this long before trying the LLM again
 TIME_BANDS = (60, 30)  # re-investigate when time left crosses these (minutes)
 BAND_WORDS = {str(b) for b in TIME_BANDS}  # "under 30 minutes" is allowed in explanations
@@ -398,6 +400,13 @@ ASK_PROMPT = """An operator asks: {question}
 Use the tools to look up what you need (get_incidents is a good start), then answer in at
 most 4 short sentences."""
 
+ASK_FACTS_PROMPT = """An operator asks: {question}
+
+Facts from the tools (tool name, arguments and result):
+{facts}
+
+Answer in at most 4 short sentences, using only these facts."""
+
 
 def offline_answer(question: str, reason: str) -> str:
     """Rule-based chat answer: the asked-about truck if one is named, else the top incidents."""
@@ -413,20 +422,50 @@ def offline_answer(question: str, reason: str) -> str:
     return "Offline mode: the agent can't reach the LLM. Top incidents: " + "; ".join(top) + "."
 
 
+def chat_provider() -> str:
+    """LLM_CHAT_PROVIDER: "ollama" (default, keeps chat off the Gemini quota) or "gemini"."""
+    value = (os.getenv("LLM_CHAT_PROVIDER") or "").strip().lower() or DEFAULT_CHAT_PROVIDER
+    if value not in PROVIDERS:
+        log.warning("Unknown LLM_CHAT_PROVIDER %r, using %s", value, DEFAULT_CHAT_PROVIDER)
+        return DEFAULT_CHAT_PROVIDER
+    return value
+
+
+def chat_facts(question: str) -> list[dict]:
+    """Evidence for a chat answer without tools (Ollama): the incident list, the
+    pre-cool warnings and every truck the question names."""
+    calls = [("get_incidents", {}), ("get_precool_warnings", {})]
+    calls += [("get_truck", {"truck_id": t}) for t in dict.fromkeys(re.findall(r"\bT\d{2}\b", question.upper()))]
+    return [{"tool": name, "args": args, "result": getattr(tools, name)(**args)} for name, args in calls]
+
+
 def ask(question: str, use_llm: bool = True) -> str:
-    """Answer an ops question for the dashboard chat. Always calls the LLM when it can;
-    otherwise (no key, use_llm=False, any failure) gives an offline answer."""
-    if not use_llm or not api_key():
+    """Answer an ops question for the dashboard chat. Always calls an LLM when it can.
+
+    LLM_CHAT_PROVIDER=ollama (default): Ollama with the facts gathered up front,
+    never Gemini. LLM_CHAT_PROVIDER=gemini: the Gemini chain with tools, then Ollama.
+    use_llm=False, nothing configured or every model failing gives an offline answer.
+    """
+    if not use_llm:
         return offline_answer(question, "LLM off")
-    evidence: list = []
-    try:
-        def check(text: str) -> str:
+    order = ["gemini", "ollama"] if chat_provider() == "gemini" else ["ollama"]
+    last: Exception | None = None
+    for provider in order:
+        if provider == "gemini":
+            evidence: list = []
+            prompt = ASK_PROMPT.format(question=question)
+        else:
+            evidence = chat_facts(question)
+            prompt = ASK_FACTS_PROMPT.format(question=question, facts=json.dumps(evidence, indent=1))
+
+        def check(text: str, evidence=evidence) -> str:
             bad = unsupported_numbers(text, evidence + [{"question": question}])
             if bad:
                 raise ValueError(f"LLM used numbers not in any tool result: {sorted(bad)}")
             return text.strip()
-        return _call_llm(SYSTEM_PROMPT, ASK_PROMPT.format(question=question), evidence,
-                         check=check, providers=("gemini",))[0]
-    except Exception as e:  # noqa: BLE001
-        log.warning("Chat answer fell back to offline mode: %s", str(e)[:200])
-        return offline_answer(question, str(e))
+        try:
+            return _call_llm(SYSTEM_PROMPT, prompt, evidence, check=check, providers=(provider,))[0]
+        except Exception as e:  # noqa: BLE001 - not configured, down, bad reply...
+            last = e
+    log.warning("Chat answer fell back to offline mode: %s", str(last)[:200])
+    return offline_answer(question, str(last))
