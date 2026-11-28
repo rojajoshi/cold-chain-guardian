@@ -42,6 +42,7 @@ def mock_telstra(monkeypatch):
 def fresh(tmp_path, monkeypatch):
     d.clear_cache()
     mock_telstra(monkeypatch)
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)  # never a real Ollama from .env in tests
     monkeypatch.setattr(tools, "DATA", tmp_path)
     (tmp_path / "depots.json").write_text(json.dumps(DEPOTS))
     (tmp_path / "routes.json").write_text(json.dumps(ROUTES))
@@ -290,7 +291,7 @@ def test_no_key_goes_straight_to_offline(gemini, monkeypatch):
     log = gemini(GOOD_REPLY)
     monkeypatch.delenv("LLM_API_KEY")
     r = d.investigate("T07")
-    assert r["mode"] == "offline" and r["offline_reason"] == "no LLM_API_KEY" and log["models"] == []
+    assert r["mode"] == "offline" and r["offline_reason"].startswith("no LLM configured") and log["models"] == []
 
 
 def test_use_llm_false_never_calls_the_llm(gemini):
@@ -346,3 +347,100 @@ def test_each_fallback_model_gets_the_same_retry_rule(gemini, monkeypatch):
     # main: 429, retry, 429 -> backup-a: 503, retry, 400 -> backup-b answers
     assert log["models"] == ["main-model", "main-model", "backup-a", "backup-a", "backup-b"]
     assert log["sleeps"] == [2, 2]
+
+
+# ---- Ollama: local provider after Gemini ----
+
+OLLAMA_REPLY = json.dumps({
+    "explanation": "The tracker has gone dark in Altona North, the network there is healthy and the "
+                   "driver's phone is off route, so the truck has left its route.",
+    "recommended_action": "Call the driver and prepare a reroute to Laverton North cold store.",
+    "confidence": "high"})
+
+
+@pytest.fixture
+def ollama(monkeypatch):
+    """Fake local Ollama: records each request, returns the scripted replies (or raises)."""
+    seen = []
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:7b")
+
+    def setup(*replies):
+        steps = list(replies)
+
+        def fake(model, system, prompt, json_reply):
+            seen.append({"model": model, "prompt": prompt, "json": json_reply})
+            step = steps.pop(0)
+            if isinstance(step, Exception):
+                raise step
+            return step
+        monkeypatch.setattr(d, "_ollama_generate", fake)
+        return seen
+    return setup
+
+
+def test_ollama_answers_when_every_gemini_model_fails(gemini, ollama):
+    log = gemini(429, 429, 503, 503)
+    seen = ollama(OLLAMA_REPLY)
+    r = d.investigate("T07")
+    assert r["mode"] == "llm" and r["model"] == "ollama:qwen2.5:7b"
+    assert log["models"] == ["main-model", "main-model", "backup-model", "backup-model"]
+    (req,) = seen  # once, no retry; JSON output asked for
+    assert req["json"] is True and '"verify_driver"' in req["prompt"]  # same prefetched evidence
+    assert [e["tool"] for e in r["evidence"]] == list(d.PREFETCHED)  # failed Gemini attempts dropped
+
+
+def test_ollama_alone_without_a_gemini_key(gemini, ollama, monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY")
+    log = gemini(GOOD_REPLY)
+    ollama(OLLAMA_REPLY)
+    r = d.investigate("T07")
+    assert r["model"] == "ollama:qwen2.5:7b" and log["models"] == []
+
+
+def test_bad_gemini_reply_moves_on_to_ollama(gemini, ollama, monkeypatch):
+    monkeypatch.delenv("LLM_FALLBACK_MODEL")
+    invented = json.dumps({"explanation": "About 2 hours 10 minutes until unsafe.",
+                           "recommended_action": "Call the driver", "confidence": "high"})
+    log = gemini(invented)
+    ollama(OLLAMA_REPLY)
+    r = d.investigate("T07")
+    assert log["models"] == ["main-model"]  # a bad reply is not retried on the same model
+    assert r["model"] == "ollama:qwen2.5:7b"
+
+
+@pytest.mark.parametrize("reply", [
+    json.dumps({"explanation": "It has 2 hours 10 minutes left.", "recommended_action": "Wait",
+                "confidence": "low"}),                       # invented number
+    "not json at all",
+    ConnectionError("Ollama is not running"),
+])
+def test_ollama_failure_gives_offline_template(gemini, ollama, monkeypatch, reply):
+    monkeypatch.delenv("LLM_API_KEY")
+    gemini()
+    seen = ollama(reply)
+    r = d.investigate("T07")
+    assert r["mode"] == "offline" and len(seen) == 1
+
+
+def test_ollama_request_format(monkeypatch):
+    sent = {}
+
+    class Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"message": {"role": "assistant", "content": OLLAMA_REPLY}}
+
+    def post(url, json, timeout):
+        sent.update(url=url, body=json, timeout=timeout)
+        return Resp()
+    import requests
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434/")
+    assert d._ollama_generate("llama3.1:8b", "sys", "prompt", json_reply=True) == OLLAMA_REPLY
+    assert sent["url"] == "http://127.0.0.1:11434/api/chat"
+    body = sent["body"]
+    assert body["model"] == "llama3.1:8b" and body["stream"] is False and body["format"] == "json"
+    assert [m["role"] for m in body["messages"]] == ["system", "user"]
+    assert sent["timeout"] == d.OLLAMA_TIMEOUT_S

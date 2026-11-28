@@ -19,7 +19,8 @@ countdown numbers (time left, $ at risk) are refreshed from the risk model.
 ask() always calls the LLM.
 
 Fallback: LLM_MODEL, then each model in LLM_FALLBACK_MODEL (comma-separated;
-each retried once after 2 s on 503/429), then an offline template built from the truck's own fields and
+each retried once after 2 s on 503/429), then OLLAMA_MODEL on the local Ollama
+API (same prefetched-evidence prompt and number check, no tools), then an offline template built from the truck's own fields and
 marked "offline mode", so the demo never breaks.
 """
 import json
@@ -42,6 +43,9 @@ MAX_TOOL_CALLS = 6
 RETRY_STATUS = (429, 503)  # retried once per model
 RETRY_DELAY_S = 2
 REQUEST_TIMEOUT_MS = 60_000
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
+OLLAMA_TIMEOUT_S = 180  # a 7-8B model on a laptop CPU can take a while
+PROVIDERS = ("gemini", "ollama")  # tried in this order, then the offline template
 OFFLINE_RETRY_S = 60  # an offline result is kept this long before trying the LLM again
 TIME_BANDS = (60, 30)  # re-investigate when time left crosses these (minutes)
 BAND_WORDS = {str(b) for b in TIME_BANDS}  # "under 30 minutes" is allowed in explanations
@@ -86,6 +90,15 @@ _cache: dict = {}  # truck_id -> {"key": (cause, tier, band), "result": dict}
 
 # ---------------------------------------------------------------- LLM call
 
+def ollama_model() -> str | None:
+    """Local model for the Ollama provider (OLLAMA_MODEL), tried after Gemini."""
+    return (os.getenv("OLLAMA_MODEL") or "").strip() or None
+
+
+def ollama_url() -> str:
+    return ((os.getenv("OLLAMA_URL") or "").strip() or DEFAULT_OLLAMA_URL).rstrip("/")
+
+
 def api_key() -> str | None:
     return (os.getenv("LLM_API_KEY") or "").strip() or None
 
@@ -129,31 +142,67 @@ def _retryable(err: Exception) -> bool:
     return getattr(err, "code", None) in RETRY_STATUS
 
 
-def _call_llm(system: str, prompt: str, evidence: list, fns: list | None = None) -> str:
-    """Ask the LLM, recording every tool call it makes into evidence.
+def _ollama_generate(model: str, system: str, prompt: str, json_reply: bool) -> str:
+    """One request to the local Ollama API (no tools: the facts are in the prompt)."""
+    import requests  # noqa: PLC0415
 
-    LLM_MODEL first, then each LLM_FALLBACK_MODEL. Each model gets one retry after
-    RETRY_DELAY_S on 503/429. Raises the last error if every attempt fails, so
-    the caller can switch to the offline template. fns: the tools the LLM may
-    call (default: all of them).
+    body = {"model": model, "stream": False, "options": {"temperature": 0.2},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
+    if json_reply:
+        body["format"] = "json"
+    resp = requests.post(f"{ollama_url()}/api/chat", json=body, timeout=OLLAMA_TIMEOUT_S)
+    resp.raise_for_status()
+    text = (resp.json().get("message") or {}).get("content", "")
+    if not text.strip():
+        raise RuntimeError("Ollama returned no text")
+    return text
+
+
+def llm_configured() -> bool:
+    return bool(api_key() or ollama_model())
+
+
+def _call_llm(system: str, prompt: str, evidence: list, fns: list | None = None,
+              check=lambda text: text, providers=PROVIDERS, json_reply: bool = False):
+    """Ask the LLM chain; returns (check(reply), model label), e.g. (dict, "gemini-3.6-flash").
+
+    gemini: LLM_MODEL, then each LLM_FALLBACK_MODEL, recording every tool call into
+    evidence; each model gets one retry after RETRY_DELAY_S on 503/429.
+    ollama: OLLAMA_MODEL on the local API, once, no tools.
+    check validates the reply (e.g. JSON + number guard) and raises if it is bad;
+    a bad reply moves on to the next model, like an error. Raises the last error
+    if everything fails, so the caller can switch to the offline template.
     """
-    if not api_key():
-        raise RuntimeError("LLM_API_KEY is not set")
-    models = gemini_models()
+    targets = [("gemini", m) for m in gemini_models() if "gemini" in providers and api_key()]
+    if "ollama" in providers and ollama_model():
+        targets.append(("ollama", ollama_model()))
+    if not targets:
+        raise RuntimeError("no LLM configured (LLM_API_KEY or OLLAMA_MODEL)")
     base = list(evidence)
     last: Exception | None = None
-    for model in models:
+    for provider, model in targets:
+        label = model if provider == "gemini" else f"ollama:{model}"
         for attempt in (1, 2):
             evidence[:] = base  # drop tool calls from a failed attempt
             try:
-                return _generate(model, system, prompt, _recording(evidence, fns))
+                if provider == "gemini":
+                    text = _generate(model, system, prompt, _recording(evidence, fns))
+                else:
+                    text = _ollama_generate(model, system, prompt, json_reply)
             except Exception as e:  # noqa: BLE001 - any failure moves us down the chain
                 last = e
-                log.warning("LLM %s attempt %d failed: %s", model, attempt, str(e)[:200])
-                if attempt == 1 and _retryable(e):
+                log.warning("LLM %s attempt %d failed: %s", label, attempt, str(e)[:200])
+                if provider == "gemini" and attempt == 1 and _retryable(e):
                     _sleep(RETRY_DELAY_S)
                     continue
                 break
+            try:
+                return check(text), label
+            except ValueError as e:  # bad JSON, missing fields, invented number
+                last = e
+                log.warning("LLM %s gave an unusable reply: %s", label, str(e)[:200])
+                break
+    evidence[:] = base
     raise last
 
 
@@ -230,19 +279,23 @@ def _llm_investigation(truck_id: str, truck: dict) -> dict:
     evidence = prefetch(truck_id, truck)
     prompt = INVESTIGATE_PROMPT.format(truck_id=truck_id, facts=json.dumps(evidence, indent=1))
     extra = [f for f in tools.TOOLS if f.__name__ not in PREFETCHED]
-    reply = _parse_json(_call_llm(SYSTEM_PROMPT, prompt, evidence, extra))
-    explanation = str(reply.get("explanation", "")).strip()
-    action = str(reply.get("recommended_action", "")).strip()
-    if not explanation or not action:
-        raise ValueError("LLM reply is missing explanation or recommended_action")
-    bad = unsupported_numbers(f"{explanation} {action}", evidence) - BAND_WORDS
-    if bad:
-        raise ValueError(f"LLM used numbers not in any tool result: {sorted(bad)}")
-    confidence = str(reply.get("confidence", "")).lower()
-    return {"truck_id": truck_id, "cause": truck.get("cause"), "explanation": explanation,
-            "recommended_action": action,
-            "confidence": confidence if confidence in CONFIDENCE else "medium",
-            "evidence": evidence, "mode": "llm"}
+
+    def check(text: str) -> dict:
+        reply = _parse_json(text)
+        explanation = str(reply.get("explanation", "")).strip()
+        action = str(reply.get("recommended_action", "")).strip()
+        if not explanation or not action:
+            raise ValueError("LLM reply is missing explanation or recommended_action")
+        bad = unsupported_numbers(f"{explanation} {action}", evidence) - BAND_WORDS
+        if bad:
+            raise ValueError(f"LLM used numbers not in any tool result: {sorted(bad)}")
+        confidence = str(reply.get("confidence", "")).lower()
+        return {"explanation": explanation, "recommended_action": action,
+                "confidence": confidence if confidence in CONFIDENCE else "medium"}
+
+    reply, model = _call_llm(SYSTEM_PROMPT, prompt, evidence, extra, check=check, json_reply=True)
+    return {"truck_id": truck_id, "cause": truck.get("cause"), **reply,
+            "evidence": evidence, "mode": "llm", "model": model}
 
 
 # ---------------------------------------------------------------- offline template
@@ -308,8 +361,8 @@ def investigate(truck_id: str, use_llm: bool = True, now: datetime | None = None
     else:
         if not use_llm:
             result = offline_investigation(truck_id, truck, "LLM turned off (--no-llm)")
-        elif not api_key():
-            result = offline_investigation(truck_id, truck, "no LLM_API_KEY")
+        elif not llm_configured():
+            result = offline_investigation(truck_id, truck, "no LLM configured (LLM_API_KEY or OLLAMA_MODEL)")
         else:
             try:
                 result = _llm_investigation(truck_id, truck)
@@ -367,11 +420,13 @@ def ask(question: str, use_llm: bool = True) -> str:
         return offline_answer(question, "LLM off")
     evidence: list = []
     try:
-        answer = _call_llm(SYSTEM_PROMPT, ASK_PROMPT.format(question=question), evidence).strip()
-        bad = unsupported_numbers(answer, evidence + [{"question": question}])
-        if bad:
-            raise ValueError(f"LLM used numbers not in any tool result: {sorted(bad)}")
-        return answer
+        def check(text: str) -> str:
+            bad = unsupported_numbers(text, evidence + [{"question": question}])
+            if bad:
+                raise ValueError(f"LLM used numbers not in any tool result: {sorted(bad)}")
+            return text.strip()
+        return _call_llm(SYSTEM_PROMPT, ASK_PROMPT.format(question=question), evidence,
+                         check=check, providers=("gemini",))[0]
     except Exception as e:  # noqa: BLE001
         log.warning("Chat answer fell back to offline mode: %s", str(e)[:200])
         return offline_answer(question, str(e))

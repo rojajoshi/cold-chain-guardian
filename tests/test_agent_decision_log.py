@@ -16,6 +16,7 @@ C7_KEYS = ["timestamp", "truck_id", "cause", "action", "explanation", "needs_app
 def data(tmp_path, monkeypatch):
     d.clear_cache()
     mock_telstra(monkeypatch)
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
     monkeypatch.setattr(tools, "DATA", tmp_path)
     (tmp_path / "depots.json").write_text(json.dumps(DEPOTS))
     (tmp_path / "routes.json").write_text(json.dumps(ROUTES))
