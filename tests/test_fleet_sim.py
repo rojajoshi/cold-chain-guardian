@@ -191,6 +191,18 @@ def test_output_matches_c1_fields():
     assert s["t_out_c"] == 24 and s["k"] == 0.002
 
 
+def test_each_truck_has_its_own_noise_stream():
+    """Adding a truck must not change another truck's readings (same seed)."""
+    def temps(trucks):
+        fleet = fs.Fleet(trucks, [ROUTE], {"trucks": {}, "events": []}, fs.SimClock(START), seed=0)
+        return [next(s["last_temp_c"] for s in fleet.tick() if s["truck_id"] == "T04") for _ in range(10)]
+
+    other = {**TRUCK, "truck_id": "T99", "tracker_msisdn": "61412345699"}
+    alone, with_other = temps([TRUCK]), temps([other, TRUCK])
+    assert alone == with_other
+    assert len(set(alone)) > 1  # still noisy
+
+
 def test_write_fleet_state_is_valid_json(tmp_path):
     path = tmp_path / "fleet_state.json"
     fs.write_fleet_state(make_fleet().state(), path)
@@ -199,10 +211,16 @@ def test_write_fleet_state_is_valid_json(tmp_path):
     assert list(tmp_path.iterdir()) == [path]  # no temp file left behind
 
 
+HEALTHY = {"T01", "T02", "T06", "T08", "T10"}  # trucks with no scenario events
+
+
 def test_demo_scenario_ends_with_the_five_demo_states(tmp_path, capsys):
     out = tmp_path / "fleet_state.json"
     fs.main(["--ticks", "30", "--speed", "0", "--out", str(out)])
-    state = {s["truck_id"]: s for s in json.loads(out.read_text())}
+    fleet = {s["truck_id"]: s for s in json.loads(out.read_text())}
+    assert len(fleet) == 10
+    state = {t: s for t, s in fleet.items() if t not in HEALTHY}
+    assert all(fleet[t]["tracker_status"] == "online" for t in HEALTHY)  # no events: never dark
 
     assert all(s["tracker_status"] == "dark" for s in state.values())
     expected = {  # truck: (suburb, phone) -> the cause fusion should find

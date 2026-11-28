@@ -53,5 +53,60 @@
     "driver_phone": "+61400004224",
     "route_id": "R_GEELONG",
     "scenario": "phone unreachable + healthy network, suspicious"
+  },
+  {
+    "truck_id": "T01",
+    "load": "Pharmaceuticals",
+    "load_value_aud": 55000,
+    "t_min_c": 2,
+    "t_max_c": 8,
+    "tracker_msisdn": "61412345601",
+    "driver_phone": "+61412345681",
+    "route_id": "R_GEELONG",
+    "scenario": "healthy: stays online all run (no events)"
+  },
+  {
+    "truck_id": "T02",
+    "load": "Fresh produce",
+    "load_value_aud": 6000,
+    "t_min_c": 1,
+    "t_max_c": 7,
+    "tracker_msisdn": "61412345602",
+    "driver_phone": "+61412345682",
+    "route_id": "R_FOOTSCRAY",
+    "scenario": "healthy: stays online all run (no events)"
+  },
+  {
+    "truck_id": "T06",
+    "load": "Chilled meat",
+    "load_value_aud": 18000,
+    "t_min_c": 0,
+    "t_max_c": 4,
+    "tracker_msisdn": "61412345606",
+    "driver_phone": "+61412345686",
+    "route_id": "R_GEELONG",
+    "scenario": "healthy: stays online all run (no events)"
+  },
+  {
+    "truck_id": "T08",
+    "load": "Cheese",
+    "load_value_aud": 12000,
+    "t_min_c": 2,
+    "t_max_c": 6,
+    "tracker_msisdn": "61412345608",
+    "driver_phone": "+61412345688",
+    "route_id": "R_GEELONG",
+    "scenario": "healthy: stays online all run (no events)"
+  },
+  {
+    "truck_id": "T10",
+    "load": "Cut flowers",
+    "load_value_aud": 4500,
+    "t_min_c": 2,
+    "t_max_c": 10,
+    "tracker_msisdn": "61412345610",
+    "driver_phone": "+61412345690",
+    "route_id": "R_FOOTSCRAY",
+    "scenario": "healthy: stays online all run (no events)"
   }
 ]

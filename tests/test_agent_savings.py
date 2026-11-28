@@ -75,3 +75,9 @@ def test_warned_truck_that_became_a_problem_incident_is_not_counted():
     warning_t07 = {**WARNING_T03, "truck_id": "T07"}
     assert savings.dollars_saved([T07], [warning_t07], decisions={}) == 0  # off route, not saved
     assert savings.dollars_saved([T07], [warning_t07], decisions={"T07": decision("T07", True)}) == 42000
+
+
+def test_precooled_truck_inside_its_outage_stays_counted_while_online():
+    # T03's warning is gone (it has entered the outage) but its tracker is still online
+    assert savings.dollars_saved([], [], decisions={}, precooled={"T03"}, in_outage={"T03"}) == 30000
+    assert savings.dollars_saved([], [], decisions={}, precooled=set(), in_outage={"T03"}) == 0  # not pre-cooled
