@@ -826,3 +826,49 @@ def test_groq_model_from_env(monkeypatch):
 
 def test_tests_never_see_the_real_groq_key():
     assert os.getenv("GROQ_API_KEY") is None  # tests/conftest.py removes it
+
+
+# ---- cause meanings + action rules ----
+
+def test_system_prompt_explains_every_cause():
+    p = d.SYSTEM_PROMPT
+    for cause in ("tracker_fault", "patchy_coverage", "off_route", "suspicious", "no_coverage", "expected_gap"):
+        assert f"- {cause}:" in p
+    assert "possible theft or tampering" in p
+    assert "Start from the truck's default_action" in p
+    assert "Never recommend quarantine unless the truck is tier 0" in p
+
+
+def test_investigate_prompt_names_the_default_action(llm, fresh):
+    write_incident(fresh, {**T09_SUSPICIOUS})
+    calls = llm(reply=json.dumps({"explanation": "Tracker and phone are both silent near Werribee while "
+                                                 "the network is healthy: possible theft or tampering.",
+                                  "recommended_action": "Escalate to ops + security", "confidence": "high"}))
+    assert d.investigate("T09")["recommended_action"] == "Escalate to ops + security"
+    prompt = calls[0]["prompt"]
+    assert "Its cause is suspicious and it is tier 1" in prompt
+    assert 'must start from: "Escalate to ops + security"' in prompt
+
+
+def test_quarantine_for_a_tier_2_truck_is_rejected(llm):
+    llm(reply=json.dumps({"explanation": "The truck is off route near Altona North.",
+                          "recommended_action": "Divert to Laverton North cold store for quarantine",
+                          "confidence": "high"}))
+    r = d.investigate("T07")  # tier 2: the reply is unusable, so offline template
+    assert r["mode"] == "offline" and "quarantin" not in r["recommended_action"].lower()
+
+
+def test_quarantine_is_allowed_for_tier_0(llm, fresh):
+    write_incident(fresh, {**T07, "tier": 0, "default_action": "Check load, quarantine if over limit"})
+    llm(reply=json.dumps({"explanation": "The load is already over its limit.",
+                          "recommended_action": "Check load, quarantine if over limit, at Laverton North cold store",
+                          "confidence": "high"}))
+    r = d.investigate("T07")
+    assert r["mode"] == "llm" and "quarantine" in r["recommended_action"]
+
+
+def test_bad_action_moves_on_to_the_next_model(groq, gemini):
+    groq(json.dumps({"explanation": "The truck is off route near Altona North.",
+                     "recommended_action": "Quarantine the load", "confidence": "high"}))
+    gemini(GOOD_REPLY)
+    assert d.investigate("T07")["model"] == "main-model"
