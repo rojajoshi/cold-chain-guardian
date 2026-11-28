@@ -39,7 +39,8 @@ def test_whole_scenario_runs_offline(demo, tmp_path):
     doc = json.loads((tmp_path / "incidents.json").read_text())
     assert set(doc) == {"generated_at", "incidents", "planned_outage_warnings", "dollars_saved_aud"}
     assert [i["rank"] for i in doc["incidents"]] == [1, 2, 3, 4, 5]
-    assert doc["dollars_saved_aud"] == 30000  # T03 pre-cooled; nothing approved yet
+    # pre-cooled: T03 30k, T08 12k, T06 18k, T01 55k; nothing approved yet
+    assert doc["dollars_saved_aud"] == 115000
 
     for name in ("fleet_state.json", "fused_state.json", "expected_gaps.json"):
         assert (tmp_path / name).exists()
@@ -69,8 +70,12 @@ def test_top3_kept_investigations_are_not_relogged(demo):
 
 def test_savings_follow_the_precool_not_the_warning(demo):
     saved = [demo.tick()["dollars_saved"] for _ in range(25)]
-    assert saved[:4] == [0] * 4  # warned, not pre-cooled yet
-    assert set(saved[4:]) == {30000}  # T03 pre-cooled at minute 5; dark warned trucks never count
+    assert saved[:3] == [0] * 3  # warned, not pre-cooled yet
+    # each load counts from its precool (T08 min 4, T03 5, T06 7, T01 10); dark warned
+    # trucks (T04, T07, T09) never count, and a pre-cooled truck that enters its outage
+    # (T08, T06 stay online there) keeps counting
+    assert saved[3:10] == [12000, 42000, 42000, 60000, 60000, 60000, 115000]
+    assert set(saved[9:]) == {115000}
 
 
 def test_format_tick_mentions_simulated_savings(demo):

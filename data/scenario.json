@@ -7,7 +7,7 @@
     "T05": {"start_km": 0,  "t_out_c": 24, "k": 0.002},
     "T07": {"start_km": 0,  "t_out_c": 24, "k": 0.003},
     "T09": {"start_km": 10, "t_out_c": 24, "k": 0.002},
-    "_healthy": "T01, T02, T06, T08, T10 have no events and stay online. Geelong-route ones start before km 30 so T03 stays first into Geelong West (the demo window is anchored to the earliest ETA there); Footscray-route ones crawl through city traffic so they don't all park in Footscray at once.",
+    "_healthy": "T01, T02, T06, T08, T10 never go dark (T01, T06, T08 only get a precool). Geelong-route ones start before km 30 so T03 stays first into Geelong West (the demo window is anchored to the earliest ETA there); Footscray-route ones crawl through city traffic so they don't all park in Footscray at once.",
     "T01": {"start_km": 4},
     "T06": {"start_km": 16},
     "T08": {"start_km": 26},
@@ -16,6 +16,9 @@
   },
   "events": [
     {"minute": 5,  "truck_id": "T03", "event": "precool", "note": "planner pre-cool warning for the Geelong West planned outage"},
+    {"minute": 4,  "truck_id": "T08", "event": "precool", "note": "healthy truck: pre-cooled after its Geelong West warning (minute 1)"},
+    {"minute": 7,  "truck_id": "T06", "event": "precool", "note": "healthy truck: pre-cooled after its Geelong West warning (minute 1)"},
+    {"minute": 10, "truck_id": "T01", "event": "precool", "note": "healthy truck: pre-cooled after its Geelong West warning (minute 1)"},
     {"minute": 10, "truck_id": "T04", "event": "tracker_dark", "note": "tracker fault: phone stays on route"},
     {"minute": 10, "truck_id": "T04", "event": "fridge_fail"},
     {"minute": 12, "truck_id": "T05", "event": "tracker_dark", "note": "Footscray current outage: both devices dark"},
