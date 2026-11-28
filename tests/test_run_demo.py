@@ -138,6 +138,7 @@ def test_decisions_are_stamped_with_the_sim_clock(demo):
 def test_main_warms_up_ollama_unless_no_llm(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(detective, "ollama_model", lambda: "qwen2.5:3b")
+    monkeypatch.setenv("OLLAMA_FOR_INVESTIGATE", "true")
     monkeypatch.setattr(detective, "warm_up_ollama", lambda: calls.append("warm") or 1.5)
 
     class Stop(Exception):
@@ -152,3 +153,20 @@ def test_main_warms_up_ollama_unless_no_llm(monkeypatch, tmp_path):
     with pytest.raises(Stop):
         run_demo.main(["--ticks", "0"])
     assert calls == ["warm"]
+
+
+def test_no_warm_up_when_investigations_skip_ollama(monkeypatch):
+    calls = []
+    monkeypatch.setattr(detective, "ollama_model", lambda: "qwen2.5:3b")
+    monkeypatch.setenv("OLLAMA_FOR_INVESTIGATE", "false")
+    monkeypatch.setattr(detective, "warm_up_ollama", lambda: calls.append("warm") or 1.5)
+
+    class Stop(Exception):
+        pass
+
+    def stop(**k):
+        raise Stop
+    monkeypatch.setattr(run_demo, "Demo", stop)
+    with pytest.raises(Stop):
+        run_demo.main(["--ticks", "0"])
+    assert calls == []

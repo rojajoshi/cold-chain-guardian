@@ -47,6 +47,7 @@ def fresh(tmp_path, monkeypatch):
     mock_telstra(monkeypatch)
     monkeypatch.delenv("OLLAMA_MODEL", raising=False)  # never a real Ollama from .env in tests
     monkeypatch.delenv("LLM_CHAT_PROVIDER", raising=False)
+    monkeypatch.delenv("OLLAMA_FOR_INVESTIGATE", raising=False)
     monkeypatch.setattr(tools, "DATA", tmp_path)
     (tmp_path / "depots.json").write_text(json.dumps(DEPOTS))
     (tmp_path / "routes.json").write_text(json.dumps(ROUTES))
@@ -369,6 +370,7 @@ def ollama(monkeypatch):
     """Fake local Ollama: records each request, returns the scripted replies (or raises)."""
     seen = []
     monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:7b")
+    monkeypatch.setenv("OLLAMA_FOR_INVESTIGATE", "true")  # these tests are about Ollama investigating
 
     def setup(*replies):
         steps = list(replies)
@@ -608,3 +610,37 @@ def test_offline_chat_gives_the_rank_reasons(fresh):
     answer = d.ask("What's first?", use_llm=False)
     assert ("T09 is #1: tier 1 (suspicious) ranks above all tier 2 trucks (suspicious). "
             "Action: Escalate to ops + security. T07 is #2") in answer
+
+
+# ---- OLLAMA_FOR_INVESTIGATE ----
+
+def test_investigate_skips_ollama_by_default(gemini, ollama, monkeypatch):
+    monkeypatch.delenv("OLLAMA_FOR_INVESTIGATE")
+    log = gemini(503, 503, 503, 503)
+    seen = ollama(OLLAMA_REPLY)
+    r = d.investigate("T07")
+    assert r["mode"] == "offline" and seen == []  # Gemini models, then the template
+    assert log["models"] == ["main-model", "main-model", "backup-model", "backup-model"]
+
+
+def test_investigate_without_gemini_key_goes_offline_even_with_ollama_set(gemini, ollama, monkeypatch):
+    monkeypatch.delenv("OLLAMA_FOR_INVESTIGATE")
+    monkeypatch.delenv("LLM_API_KEY")
+    gemini()
+    seen = ollama(OLLAMA_REPLY)
+    r = d.investigate("T07")
+    assert r["mode"] == "offline" and r["offline_reason"].startswith("no LLM configured") and seen == []
+
+
+def test_chat_still_falls_back_to_ollama_with_the_flag_off(gemini, ollama, monkeypatch):
+    monkeypatch.delenv("OLLAMA_FOR_INVESTIGATE")
+    gemini(400, 400)
+    ollama("T07 is off route near Altona North.")
+    assert d.ask("Why is T07 offline?") == "T07 is off route near Altona North."
+
+
+@pytest.mark.parametrize("value, on", [("true", True), ("1", True), (" Yes ", True),
+                                       ("false", False), ("", False), ("no", False)])
+def test_ollama_for_investigate_values(monkeypatch, value, on):
+    monkeypatch.setenv("OLLAMA_FOR_INVESTIGATE", value)
+    assert d.ollama_for_investigate() is on

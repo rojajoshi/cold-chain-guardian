@@ -21,7 +21,8 @@ so chat never uses Gemini quota.
 
 Fallback: LLM_MODEL, then each model in LLM_FALLBACK_MODEL (comma-separated;
 each retried once after 2 s on 503/429), then OLLAMA_MODEL on the local Ollama
-API (same prefetched-evidence prompt and number check, no tools), then an offline template built from the truck's own fields and
+API (same prefetched-evidence prompt and number check, no tools; for investigate()
+only when OLLAMA_FOR_INVESTIGATE is true), then an offline template built from the truck's own fields and
 marked "offline mode", so the demo never breaks.
 """
 import json
@@ -195,8 +196,20 @@ def warm_up_ollama() -> float | None:
     return time.perf_counter() - start
 
 
+def ollama_for_investigate() -> bool:
+    """OLLAMA_FOR_INVESTIGATE (default false): let investigate() use Ollama after Gemini.
+    Off by default: a small local model can misread the signals, and the offline
+    template is accurate and instant. ask() uses Ollama either way."""
+    return (os.getenv("OLLAMA_FOR_INVESTIGATE") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def investigate_providers() -> tuple:
+    return PROVIDERS if ollama_for_investigate() else ("gemini",)
+
+
 def llm_configured() -> bool:
-    return bool(api_key() or ollama_model())
+    """Whether investigate() has any model to call (with the Ollama setting)."""
+    return bool(api_key() or (ollama_for_investigate() and ollama_model()))
 
 
 def _call_llm(system: str, prompt: str, evidence: list, fns: list | None = None,
@@ -364,7 +377,8 @@ def _llm_investigation(truck_id: str, truck: dict) -> dict:
         return {"explanation": explanation, "recommended_action": action,
                 "confidence": confidence if confidence in CONFIDENCE else "medium"}
 
-    reply, model = _call_llm(SYSTEM_PROMPT, prompt, evidence, extra, check=check, json_reply=True)
+    reply, model = _call_llm(SYSTEM_PROMPT, prompt, evidence, extra, check=check, json_reply=True,
+                             providers=investigate_providers())
     return {"truck_id": truck_id, "cause": truck.get("cause"), **reply,
             "evidence": evidence, "mode": "llm", "model": model}
 
@@ -438,7 +452,9 @@ def investigate(truck_id: str, use_llm: bool = True, now: datetime | None = None
         if not use_llm:
             result = offline_investigation(truck_id, truck, "LLM turned off (--no-llm)")
         elif not llm_configured():
-            result = offline_investigation(truck_id, truck, "no LLM configured (LLM_API_KEY or OLLAMA_MODEL)")
+            result = offline_investigation(
+                truck_id, truck, "no LLM configured for investigate (LLM_API_KEY, or OLLAMA_MODEL "
+                                 "with OLLAMA_FOR_INVESTIGATE=true)")
         else:
             try:
                 result = _llm_investigation(truck_id, truck)
