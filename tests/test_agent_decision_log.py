@@ -126,3 +126,8 @@ def test_approval_without_a_decision_is_an_error(data):
     with pytest.raises(ValueError, match="T07"):
         dl.record_approval("T07", True)
     assert dl.read() == []
+
+
+def test_investigate_stamps_the_decision_with_now(data):
+    d.investigate("T07", now=datetime(2026, 11, 27, 10, 15, tzinfo=TZ))
+    assert dl.read()[0]["timestamp"] == "2026-11-27T10:15:00+11:00"

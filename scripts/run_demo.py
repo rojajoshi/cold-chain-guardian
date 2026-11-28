@@ -120,7 +120,7 @@ class Demo:
                                dollars_saved=saved, generated_at=now)
 
         started = time.perf_counter()
-        investigations = [detective.investigate(i["truck_id"], use_llm=self.use_llm)
+        investigations = [detective.investigate(i["truck_id"], use_llm=self.use_llm, now=now)
                           for i in incidents[:TOP_N]]
         agent_s = time.perf_counter() - started
 

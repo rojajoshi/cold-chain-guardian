@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import time
+from datetime import datetime
 
 from dotenv import load_dotenv
 
@@ -276,7 +277,7 @@ def offline_investigation(truck_id: str, truck: dict, reason: str) -> dict:
 
 # ---------------------------------------------------------------- investigate
 
-def investigate(truck_id: str, use_llm: bool = True) -> dict:
+def investigate(truck_id: str, use_llm: bool = True, now: datetime | None = None) -> dict:
     """Explain one truck's incident and recommend an action (for a human to approve).
 
     Sent to the LLM only when cause, tier or time band changed since the last
@@ -284,7 +285,8 @@ def investigate(truck_id: str, use_llm: bool = True) -> dict:
     No key, use_llm=False, or any LLM failure (after retries and the fallback
     model) gives the offline template instead. An offline result is kept for
     OFFLINE_RETRY_S before the LLM is tried again for that truck.
-    Each new decision (not a kept one) is appended to data/decision_log.jsonl (C7).
+    Each new decision (not a kept one) is appended to data/decision_log.jsonl (C7),
+    stamped with now (e.g. the simulation clock; default: the real time).
     """
     truck = tools.get_truck(truck_id)
     if "error" in truck or not truck.get("cause"):
@@ -313,16 +315,16 @@ def investigate(truck_id: str, use_llm: bool = True) -> dict:
         decision = (result["recommended_action"], result["explanation"])
         repeat = cached and cached["key"] == key and cached["decision"] == decision
         if not repeat:  # e.g. an offline retry that changed nothing isn't logged again
-            _log_decision(result, truck)
+            _log_decision(result, truck, now)
         _cache[truck_id] = {"key": key, "result": result, "at": time.monotonic(), "decision": decision}
     result.update({f: truck.get(f) for f in LIVE_FIELDS if f in truck})  # countdown stays live
     return result
 
 
-def _log_decision(result: dict, truck: dict) -> None:
+def _log_decision(result: dict, truck: dict, now: datetime | None = None) -> None:
     """Append the new decision to the C7 log; a log write failure never breaks the agent."""
     try:
-        decision_log.append(decision_log.entry(result, truck))
+        decision_log.append(decision_log.entry(result, truck, now))
     except OSError as e:
         log.warning("Could not write decision log: %s", e)
 

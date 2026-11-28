@@ -126,3 +126,10 @@ def test_each_run_starts_a_fresh_decision_log(demo, tmp_path):
 def test_no_previous_log_is_fine(tmp_path, monkeypatch):
     monkeypatch.setattr(tools, "DATA", tmp_path)
     assert run_demo.start_fresh_log(tmp_path) is None
+
+
+def test_decisions_are_stamped_with_the_sim_clock(demo):
+    for _ in range(12):
+        demo.tick()
+    stamps = [e["timestamp"] for e in decision_log.read()]
+    assert stamps == ["2026-11-27T10:10:00+11:00", "2026-11-27T10:12:00+11:00"]  # T04, then T05
