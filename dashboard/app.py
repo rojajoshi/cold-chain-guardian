@@ -19,6 +19,8 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:  # `streamlit run dashboard/app.py` only puts dashboard/ on the path
     sys.path.insert(0, str(ROOT))
+from dashboard import changes  # noqa: E402
+
 DATA = ROOT / "data"
 MAP_HEIGHT = 520  # tall enough to sit beside the action list
 MAP_ZOOM = 8.55  # fits the Melbourne-Geelong routes in the middle column, with room at the edges
@@ -48,6 +50,7 @@ THEMES = {
         },
         "stats": [("#38301A", "#FFD25E"), ("#3A1D20", "#FF7A75"), ("#3A2618", "#FFA766"), ("#1C3324", "#7FD69A")],
         "precool": ("#18263D", "#8CB8FF"), "clear": ("#1C3324", "#7FD69A"), "agent": "#2A2142",
+        "delta_bad": "#FF7A75",  # tile delta red, at least 5.2:1 on every stat tile
     },
     # light map: Carto Voyager (CARTO_ROAD), clearer streets and suburb names than Positron
     "light": {
@@ -62,6 +65,7 @@ THEMES = {
         },
         "stats": [("#FFF4CC", "#7A5B00"), ("#FDE2E1", "#B3302B"), ("#FFE8D6", "#A8501A"), ("#DDEEDB", "#3E6B41")],
         "precool": ("#E3EEFD", "#2F5BB7"), "clear": ("#DDEEDB", "#3E6B41"), "agent": "#EDE7FB",
+        "delta_bad": "#B3302B",  # tile delta red, at least 5.08:1 on every stat tile (4.5 needed)
     },
 }
 TEAL_CAUSES = {"patchy_coverage", "no_coverage", "expected_gap"}
@@ -97,6 +101,7 @@ def css(t: dict) -> str:
 .stat .n {{font-size:1.35rem; font-weight:800; letter-spacing:-0.01em; font-variant-numeric:tabular-nums;
            white-space:nowrap;}}
 .stat .l {{font-size:0.8rem; opacity:0.8;}}
+.stat .d {{font-size:0.75rem; font-weight:700; margin-top:2px; font-variant-numeric:tabular-nums;}}
 .icon {{display:inline-flex; align-items:center; justify-content:center; width:46px; height:46px;
        border-radius:14px; font-size:1.4rem; flex-shrink:0;}}
 .row {{display:flex; align-items:center; gap:14px; padding:10px 0; border-bottom:1px dashed {t['line']};}}
@@ -247,11 +252,10 @@ def offline_tag(d: dict) -> str:
 
 
 def _approve(truck_id: str, approved: bool):
-    from agent import decision_log  # noqa: PLC0415
-
+    """Record the click and say what it did, with the $ it protected (if any)."""
     data, _ = load_incidents()
     try:  # stamped with the sim time, like the decisions themselves
-        decision_log.record_approval(truck_id, approved, now=sim_time(data, data.get("incidents", [])))
+        st.toast(changes.record(truck_id, approved, data, now=sim_time(data, data.get("incidents", []))))
     except ValueError:  # the decision was replaced in the meantime
         st.toast(f"No current decision for {truck_id} to approve.")
 
@@ -303,18 +307,27 @@ def stats(data: dict, incidents: list[dict]):
     # an expected gap is a pre-cooled truck inside a planned outage: silent, but not at risk
     value = sum(i.get("load_value_aud", 0) for i in incidents if i.get("cause") != "expected_gap")
     urgent = sum(1 for i in incidents if (i.get("worst_case_minutes_left") or 1e9) <= 60)
-    tiles = [
-        (str(len(incidents)), "trucks dark"),
-        (str(urgent), "under 1 hour"),
-        (f"${value / 1000:,.0f}k", "value at risk"),
-        (f"${data.get('dollars_saved_aud', 0) / 1000:,.0f}k", "loads protected"),
+    saved = data.get("dollars_saved_aud", 0)
+    tiles = [  # (label, raw value, shown as, is money, up is good)
+        ("trucks dark", len(incidents), str(len(incidents)), False, False),
+        ("under 1 hour", urgent, str(urgent), False, False),
+        ("value at risk", value, changes.money(value), True, False),
+        ("loads protected", saved, changes.money(saved), True, True),
     ]
+    # each tile's last change stays under it until that tile changes again (per browser session)
+    last = changes.tile_deltas({t[0]: t[1] for t in tiles}, st.session_state.setdefault("tile_prev", {}),
+                               st.session_state.setdefault("tile_delta", {}))
     section("At a glance")
     a, b = st.columns(2)
-    for n, ((num, label), (bg, fg)) in enumerate(zip(tiles, T["stats"])):
+    for n, ((label, _, num, is_money, up_is_good), (bg, fg)) in enumerate(zip(tiles, T["stats"])):
+        change = last.get(label, 0)
+        good, bad = T["clear"][1], T["delta_bad"]
+        colour = good if changes.delta_is_good(change, up_is_good) else bad
+        delta = (f'<div class="d" style="color:{colour}">{changes.delta_text(change, is_money)}</div>'
+                 if change else '<div class="d">&nbsp;</div>')
         (a if n % 2 == 0 else b).markdown(
             f'<div class="stat" style="background:{bg}; color:{fg}">'
-            f'<div class="n">{num}</div><div class="l">{label}</div></div>', unsafe_allow_html=True)
+            f'<div class="n">{num}</div><div class="l">{label}</div>{delta}</div>', unsafe_allow_html=True)
 
 
 def top_priority(incidents: list[dict], decisions: dict):
