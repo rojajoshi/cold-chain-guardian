@@ -86,7 +86,10 @@ def test_only_online_trucks_get_precool_warnings(demo):
         s = demo.tick()
         dark = {i["truck_id"] for i in s["incidents"]}
         assert not dark & {w["truck_id"] for w in s["warnings"]}
-    assert s["warnings"] == []  # by minute 25 every Geelong truck is dark
+    # by minute 25 every demo truck on the Geelong route is dark; only healthy T01
+    # (online, not at Geelong West yet) is still warned
+    assert [w["truck_id"] for w in s["warnings"]] == ["T01"]
+    assert not {"T03", "T04", "T07", "T09"} & {w["truck_id"] for w in s["warnings"]}
 
 
 def test_current_warnings_skips_dark_and_flagged_trucks():

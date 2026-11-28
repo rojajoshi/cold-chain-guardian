@@ -199,10 +199,16 @@ def test_write_fleet_state_is_valid_json(tmp_path):
     assert list(tmp_path.iterdir()) == [path]  # no temp file left behind
 
 
+HEALTHY = {"T01", "T02", "T06", "T08", "T10"}  # trucks with no scenario events
+
+
 def test_demo_scenario_ends_with_the_five_demo_states(tmp_path, capsys):
     out = tmp_path / "fleet_state.json"
     fs.main(["--ticks", "30", "--speed", "0", "--out", str(out)])
-    state = {s["truck_id"]: s for s in json.loads(out.read_text())}
+    fleet = {s["truck_id"]: s for s in json.loads(out.read_text())}
+    assert len(fleet) == 10
+    state = {t: s for t, s in fleet.items() if t not in HEALTHY}
+    assert all(fleet[t]["tracker_status"] == "online" for t in HEALTHY)  # no events: never dark
 
     assert all(s["tracker_status"] == "dark" for s in state.values())
     expected = {  # truck: (suburb, phone) -> the cause fusion should find
