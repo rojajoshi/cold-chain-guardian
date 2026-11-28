@@ -20,6 +20,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from core.files import replace_retrying
 from core.risk_model import worst_case_minutes_left
 from telstra import network_availability as na
 
@@ -198,7 +199,7 @@ def write_gaps(gaps: list[dict], sim_now: datetime, demo_aligned: bool = False,
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(doc, f, indent=2)
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)  # retried while a reader has it open
     except BaseException:
         os.unlink(tmp)
         raise
