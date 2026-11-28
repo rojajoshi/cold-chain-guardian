@@ -170,3 +170,16 @@ def test_no_warm_up_when_investigations_skip_ollama(monkeypatch):
     with pytest.raises(Stop):
         run_demo.main(["--ticks", "0"])
     assert calls == []
+
+
+def test_format_tick_names_the_model_that_answered():
+    from datetime import datetime
+    from core.ranker import TZ
+    inv = {"truck_id": "T07", "cached": False, "mode": "llm", "model": "groq:openai/gpt-oss-120b",
+           "confidence": "high", "explanation": "Off route.", "recommended_action": "Call the driver"}
+    s = {"minute": 15, "now": datetime(2026, 11, 27, 10, 15, tzinfo=TZ), "events": [], "incidents": [],
+         "warnings": [], "dollars_saved": 0, "investigations": [inv, {**inv, "truck_id": "T05", "mode": "offline",
+                                                                      "model": None, "confidence": "medium"}],
+         "fusion_s": 0.1, "agent_s": 0.5}
+    text = run_demo.format_tick(s)
+    assert "agent T07 [llm groq:openai/gpt-oss-120b, high]" in text and "agent T05 [offline, medium]" in text
