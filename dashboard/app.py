@@ -186,6 +186,77 @@ def html(block: str):
     st.markdown(block, unsafe_allow_html=True)
 
 
+
+# ---------------------------------------------------------------- agent (Network Detective)
+
+OFFLINE_PREFIX = "Offline mode: "
+EXAMPLES = ["Why is T03 offline?", "Which trucks hit a planned outage today?",
+            "What if T07 stays dark another hour?"]
+
+
+def latest_decisions() -> dict:
+    """truck_id -> latest decision-log line (C7). Empty if there's no log yet."""
+    from agent import decision_log  # noqa: PLC0415
+
+    try:
+        return decision_log.latest_decisions()
+    except (OSError, ValueError):
+        return {}
+
+
+def decision_for(incident: dict, decisions: dict) -> dict | None:
+    """The agent's decision for this incident, only if it is about the truck's current cause."""
+    d = decisions.get(incident["truck_id"])
+    if not d or d.get("cause") != incident.get("cause"):
+        return None
+    offline = d.get("explanation", "").startswith(OFFLINE_PREFIX)
+    return {**d, "offline": offline,
+            "text": d.get("explanation", "")[len(OFFLINE_PREFIX):] if offline else d.get("explanation", "")}
+
+
+def state_tag(d: dict) -> str:
+    """Small tag: approved / rejected / needs approval (nothing if no approval is needed)."""
+    if d.get("approved") is True:
+        bg, fg = T["clear"]
+        return f'<span class="tag" style="background:{bg}; color:{fg}">Approved</span>'
+    if d.get("approved") is False:
+        bg, fg = T["status"]["unsafe"]
+        return f'<span class="tag" style="background:{bg}; color:{fg}">Rejected</span>'
+    if d.get("needs_approval"):
+        bg, fg = T["status"]["off_route"]
+        return f'<span class="tag" style="background:{bg}; color:{fg}">Needs approval</span>'
+    return ""
+
+
+def offline_tag(d: dict) -> str:
+    if not d.get("offline"):
+        return ""
+    return (f'<span class="tag" style="background:transparent; color:{T["muted"]}; '
+            f'border:1px solid {T["border"]}; font-weight:500">offline mode</span>')
+
+
+def _approve(truck_id: str, approved: bool):
+    from agent import decision_log  # noqa: PLC0415
+
+    data, _ = load_incidents()
+    try:  # stamped with the sim time, like the decisions themselves
+        decision_log.record_approval(truck_id, approved, now=sim_time(data, data.get("incidents", [])))
+    except ValueError:  # the decision was replaced in the meantime
+        st.toast(f"No current decision for {truck_id} to approve.")
+
+
+def approval_buttons(d: dict, where: str):
+    """Approve / Reject for a pending decision that needs approval; nothing otherwise."""
+    if not d.get("needs_approval") or d.get("approved") is not None:
+        return
+    key = f"{where}_{d['truck_id']}_{d['timestamp']}"
+    yes, no = st.columns(2)
+    yes.button("Approve", key=f"approve_{key}", on_click=_approve, args=(d["truck_id"], True),
+               use_container_width=True)
+    no.button("Reject", key=f"reject_{key}", on_click=_approve, args=(d["truck_id"], False),
+              use_container_width=True)
+
+
 # ---------------------------------------------------------------- columns
 
 @st.fragment(run_every=REFRESH_S)
@@ -234,7 +305,7 @@ def stats(data: dict, incidents: list[dict]):
             f'<div class="n">{num}</div><div class="l">{label}</div></div>', unsafe_allow_html=True)
 
 
-def top_priority(incidents: list[dict]):
+def top_priority(incidents: list[dict], decisions: dict):
     section("Top priority", "handle this first")
     if not incidents:
         bg, fg = T["clear"]
@@ -243,6 +314,13 @@ def top_priority(incidents: list[dict]):
         return
     i = incidents[0]
     label, bg, fg = status_of(i)
+    d = decision_for(i, decisions)
+    if d:
+        agent = (f'<div class="inset" style="margin-top:10px; font-size:0.9rem"><b>{d["action"]}</b>'
+                 f'<div style="font-size:0.82rem; margin-top:6px; opacity:0.85">{d["text"]}</div>'
+                 f'<div style="margin-top:8px">{state_tag(d)} {offline_tag(d)}</div></div>')
+    else:
+        agent = f'<div class="inset" style="margin-top:10px; font-size:0.9rem">{i.get("default_action", "")}</div>'
     html(f"""
 <div class="hero" style="background:{bg}; color:{fg}">
   <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px">
@@ -252,11 +330,13 @@ def top_priority(incidents: list[dict]):
     <div style="text-align:right"><div class="big">{fmt_minutes(i.get('worst_case_minutes_left'))}</div>
          <div class="label">until unsafe</div></div>
   </div>
-  <div class="inset" style="margin-top:10px; font-size:0.9rem">{i.get('default_action', '')}</div>
+  {agent}
 </div>""")
+    if d:
+        approval_buttons(d, "top")
 
 
-def action_list(incidents: list[dict]):
+def action_list(incidents: list[dict], decisions: dict):
     section("Today's actions", f"{len(incidents)} trucks, worst first")
     if not incidents:
         html('<div class="card muted">Nothing to do right now.</div>')
@@ -264,6 +344,9 @@ def action_list(incidents: list[dict]):
     rows = []
     for i in incidents:
         label, bg, fg = status_of(i)
+        d = decision_for(i, decisions)
+        agent = (f'<div class="meta" style="margin-top:4px">Agent: {d["action"]} {state_tag(d)} {offline_tag(d)}</div>'
+                 if d else "")
         rows.append(f"""
 <div class="row">
   <div style="width:5px; align-self:stretch; border-radius:4px; background:{fg}"></div>
@@ -271,6 +354,7 @@ def action_list(incidents: list[dict]):
     <div class="title">#{i.get('rank', '-')} {i['truck_id']} · {i.get('default_action', '')}</div>
     <div class="meta">{i.get('load', '')} · ${i.get('load_value_aud', 0):,}
       · {i.get('suburb', '')} · dark {i.get('minutes_since_last_reading', '-')} min{network_tag(i)}</div>
+    {agent}
   </div>
   <div style="text-align:right">
     <span class="tag" style="background:{bg}; color:{fg}">{label}</span>
@@ -378,28 +462,73 @@ def precool(warnings: list[dict]):
 </div>""")
 
 
-def agent_panel():
-    """Placeholder for the AI agent (Network Detective, Roja's part).
+def ask_agent(question: str):
+    """Ask the agent (agent.detective.ask) and keep the exchange in this session's chat."""
+    from agent import detective  # noqa: PLC0415
 
-    To wire it in: replace the disabled input with st.chat_input(...) and send
-    the question plus data/incidents.json to the agent in agent/detective.py.
-    """
-    section("Network Detective", "AI agent · coming soon")
-    examples = ["Why is T03 offline?", "Which trucks hit a planned outage today?",
-                "What if T07 stays dark another hour?"]
-    chips = "".join(f'<span class="tag" style="background:{T["inset"]}; color:{T["chip_text"]}; '
-                    f'border:1px solid {T["border"]}; margin:0 6px 6px 0">{q}</span>' for q in examples)
-    html(f"""
+    with st.spinner("Network Detective is looking into it…"):
+        try:
+            answer = detective.ask(question)
+        except Exception as e:  # noqa: BLE001 - the chat must never break the dashboard
+            answer = f"Sorry, the agent hit an error: {e}"
+    st.session_state.setdefault("chat", []).append((question, answer))
+
+
+def chat():
+    html("""
 <div class="card">
-  <div class="row" style="border-bottom:none; padding-top:0">
+  <div class="row" style="border-bottom:none; padding:0">
     <div class="main"><div class="title">Ask about any truck</div>
       <div class="meta">The agent explains each decision in plain English and answers
       questions about the fleet.</div></div>
   </div>
-  <div style="margin-top:6px">{chips}</div>
 </div>""")
-    st.text_input("Ask the agent", placeholder="Agent not connected yet…",
-                  disabled=True, label_visibility="collapsed")
+    for col, q in zip(st.columns(len(EXAMPLES)), EXAMPLES):
+        if col.button(q, key=f"example_{q}", use_container_width=True):
+            ask_agent(q)
+    for q, a in st.session_state.get("chat", [])[-6:]:
+        with st.chat_message("user"):
+            st.markdown(q)
+        with st.chat_message("assistant"):
+            st.markdown(a)
+    with st.container():  # inside a container the input stays in the panel, not pinned to the page bottom
+        question = st.chat_input("Ask the agent about a truck or the fleet")
+    if question:
+        ask_agent(question)
+        st.rerun()
+
+
+@st.fragment(run_every=REFRESH_S)
+def pending_approvals():
+    """Decisions that need approval, other than the top priority (it has its own buttons)."""
+    data, _ = load_incidents()
+    decisions = latest_decisions()
+    waiting = [(i, d) for i in data.get("incidents", [])[1:]
+               if (d := decision_for(i, decisions)) and d.get("needs_approval")]
+    if not waiting:
+        html('<div class="card muted">No other decisions need approval.</div>')
+        return
+    for i, d in waiting:
+        label, bg, fg = status_of(i)
+        html(f"""
+<div class="card" style="padding:12px 16px; margin-bottom:8px">
+  <div class="title" style="font-weight:600">#{i.get('rank', '-')} {i['truck_id']} · {d['action']}</div>
+  <div class="meta" style="color:{T['muted']}; font-size:0.8rem; margin-top:4px">{d['text']}</div>
+  <div style="margin-top:6px"><span class="tag" style="background:{bg}; color:{fg}">{label}</span>
+    {state_tag(d)} {offline_tag(d)}</div>
+</div>""")
+        approval_buttons(d, "list")
+
+
+def agent_panel():
+    """Network Detective: chat with the agent, and approve the actions it recommends."""
+    section("Network Detective", "AI agent · recommendations need a human OK")
+    talk, approvals = st.columns([1.6, 1], gap="medium")
+    with talk:
+        chat()
+    with approvals:
+        section("Approvals", "reroutes, escalations, quarantines")
+        pending_approvals()
 
 
 def main():
@@ -422,15 +551,16 @@ def live_columns():
     data, _ = load_incidents()
     incidents = data.get("incidents", [])
     warnings = data.get("planned_outage_warnings", [])
+    decisions = latest_decisions()
     left, middle, right = st.columns([1.15, 1.75, 1.6], gap="medium")
     with left:
         stats(data, incidents)
-        top_priority(incidents)
+        top_priority(incidents, decisions)
         precool(warnings)
     with middle:
         fleet_map(incidents)
     with right:
-        action_list(incidents)
+        action_list(incidents, decisions)
 
 
 main()
