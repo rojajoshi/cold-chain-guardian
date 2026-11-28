@@ -5,9 +5,11 @@ investigate(truck_id) -> {truck_id, cause, explanation, recommended_action,
                           confidence, evidence, ...}
 ask(question) -> answer (dashboard chat)
 
-LLM: Google Gemini via google-genai (LLM_API_KEY, LLM_MODEL in .env). The model
-calls the functions in agent/tools.py; every tool result it used is returned as
-evidence, and an answer quoting a number that isn't in that evidence is rejected.
+LLM: Groq first (GROQ_API_KEY, GROQ_MODEL; OpenAI-compatible API, facts in the
+prompt, no tools), then Google Gemini via google-genai (LLM_API_KEY, LLM_MODEL),
+whose model may also call the functions in agent/tools.py. Every tool result used
+is returned as evidence, and an answer quoting a number that isn't in that
+evidence is rejected.
 Fast path: investigate() runs get_truck, check_network, verify_driver and
 nearest_depot itself and sends the results with the prompt, so one Gemini request
 usually does it; the model may still call the other tools if it needs more.
@@ -20,7 +22,8 @@ ask() always calls an LLM, fast: facts gathered first, one request with no tools
 15 s per model; by default the local Ollama model (LLM_CHAT_PROVIDER), and with
 gemini, Ollama only as a fallback if OLLAMA_FOR_CHAT.
 
-Fallback: LLM_MODEL, then each model in LLM_FALLBACK_MODEL (comma-separated;
+Fallback: GROQ_MODEL (once, no retry: its 429 is a per-minute token cap), then
+LLM_MODEL, then each model in LLM_FALLBACK_MODEL (comma-separated;
 each retried once after 2 s on 503/429), then OLLAMA_MODEL on the local Ollama
 API (same prefetched-evidence prompt and number check, no tools; for investigate()
 only when OLLAMA_FOR_INVESTIGATE is true), then an offline template built from the truck's own fields and
@@ -50,7 +53,11 @@ CHAT_TIMEOUT_MS = 15_000  # per chat request: an operator is waiting
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 OLLAMA_TIMEOUT_S = 180  # a 7-8B model on a laptop CPU can take a while
 OLLAMA_KEEP_ALIVE = "30m"  # keep the model loaded between calls (Ollama's default is 5m)
-PROVIDERS = ("gemini", "ollama")  # tried in this order, then the offline template
+PROVIDERS = ("groq", "gemini", "ollama")  # tried in this order, then the offline template
+CLOUD = ("groq", "gemini")
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"  # production model on console.groq.com/docs/models
+GROQ_MAX_TOKENS = 1024  # reply plus the model's (low-effort) reasoning
 DEFAULT_CHAT_PROVIDER = "ollama"  # dashboard chat stays off the Gemini quota
 OFFLINE_RETRY_S = 60  # an offline result is kept this long before trying the LLM again
 TIME_BANDS = (60, 30)  # re-investigate when time left crosses these (minutes)
@@ -107,6 +114,45 @@ _cache: dict = {}  # truck_id -> {"key": (cause, tier, band), "result": dict}
 
 
 # ---------------------------------------------------------------- LLM call
+
+def groq_key() -> str | None:
+    return (os.getenv("GROQ_API_KEY") or "").strip() or None
+
+
+def groq_model() -> str:
+    return (os.getenv("GROQ_MODEL") or "").strip() or DEFAULT_GROQ_MODEL
+
+
+class GroqError(RuntimeError):
+    """An HTTP error from Groq; .code is the status (429 = rate limit, e.g. 8K tokens/min)."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(f"Groq {code}: {message}")
+        self.code = code
+
+
+def _groq_generate(model: str, system: str, prompt: str, json_reply: bool,
+                   timeout_ms: int = REQUEST_TIMEOUT_MS) -> str:
+    """One request to Groq's OpenAI-compatible chat API (no tools: the facts are in
+    the prompt). Low reasoning effort and no reasoning text in the reply keep each
+    call small under the free tier's tokens-per-minute cap."""
+    import requests  # noqa: PLC0415
+
+    body = {"model": model, "temperature": 0.2, "max_completion_tokens": GROQ_MAX_TOKENS,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
+    if model.startswith("openai/gpt-oss"):
+        body.update(reasoning_effort="low", include_reasoning=False)
+    if json_reply:
+        body["response_format"] = {"type": "json_object"}
+    resp = requests.post(GROQ_URL, json=body, timeout=timeout_ms / 1000,
+                         headers={"Authorization": f"Bearer {groq_key()}"})
+    if resp.status_code >= 400:
+        raise GroqError(resp.status_code, resp.text[:200])
+    text = ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    if not text.strip():
+        raise RuntimeError("Groq returned no text")
+    return text
+
 
 def ollama_model() -> str | None:
     """Local model for the Ollama provider (OLLAMA_MODEL), tried after Gemini."""
@@ -208,12 +254,12 @@ def ollama_for_investigate() -> bool:
 
 
 def investigate_providers() -> tuple:
-    return PROVIDERS if ollama_for_investigate() else ("gemini",)
+    return PROVIDERS if ollama_for_investigate() else CLOUD
 
 
 def llm_configured() -> bool:
     """Whether investigate() has any model to call (with the Ollama setting)."""
-    return bool(api_key() or (ollama_for_investigate() and ollama_model()))
+    return bool(groq_key() or api_key() or (ollama_for_investigate() and ollama_model()))
 
 
 def _call_llm(system: str, prompt: str, evidence: list, fns: list | None = None,
@@ -221,6 +267,7 @@ def _call_llm(system: str, prompt: str, evidence: list, fns: list | None = None,
               timeout_ms: int = REQUEST_TIMEOUT_MS, retry: bool = True):
     """Ask the LLM chain; returns (check(reply), model label), e.g. (dict, "gemini-3.6-flash").
 
+    groq: GROQ_MODEL, once (no tools, timeout_ms).
     gemini: LLM_MODEL, then each LLM_FALLBACK_MODEL, recording every tool call into
     evidence; each model gets one retry after RETRY_DELAY_S on 503/429 (retry=False:
     straight on to the next model). timeout_ms applies to each Gemini request.
@@ -229,19 +276,22 @@ def _call_llm(system: str, prompt: str, evidence: list, fns: list | None = None,
     a bad reply moves on to the next model, like an error. Raises the last error
     if everything fails, so the caller can switch to the offline template.
     """
-    targets = [("gemini", m) for m in gemini_models() if "gemini" in providers and api_key()]
+    targets = [("groq", groq_model())] if "groq" in providers and groq_key() else []
+    targets += [("gemini", m) for m in gemini_models() if "gemini" in providers and api_key()]
     if "ollama" in providers and ollama_model():
         targets.append(("ollama", ollama_model()))
     if not targets:
-        raise RuntimeError("no LLM configured (LLM_API_KEY or OLLAMA_MODEL)")
+        raise RuntimeError("no LLM configured (GROQ_API_KEY, LLM_API_KEY or OLLAMA_MODEL)")
     base = list(evidence)
     last: Exception | None = None
     for provider, model in targets:
-        label = model if provider == "gemini" else f"ollama:{model}"
+        label = model if provider == "gemini" else f"{provider}:{model}"
         for attempt in (1, 2):
             evidence[:] = base  # drop tool calls from a failed attempt
             try:
-                if provider == "gemini":
+                if provider == "groq":
+                    text = _groq_generate(model, system, prompt, json_reply, timeout_ms=timeout_ms)
+                elif provider == "gemini":
                     text = _generate(model, system, prompt, _recording(evidence, fns), timeout_ms=timeout_ms)
                 else:
                     text = _ollama_generate(model, system, prompt, json_reply)
@@ -459,8 +509,8 @@ def investigate(truck_id: str, use_llm: bool = True, now: datetime | None = None
             result = offline_investigation(truck_id, truck, "LLM turned off (--no-llm)")
         elif not llm_configured():
             result = offline_investigation(
-                truck_id, truck, "no LLM configured for investigate (LLM_API_KEY, or OLLAMA_MODEL "
-                                 "with OLLAMA_FOR_INVESTIGATE=true)")
+                truck_id, truck, "no LLM configured for investigate (GROQ_API_KEY, LLM_API_KEY, or "
+                                 "OLLAMA_MODEL with OLLAMA_FOR_INVESTIGATE=true)")
         else:
             try:
                 result = _llm_investigation(truck_id, truck)
@@ -514,7 +564,8 @@ def offline_answer(question: str, reason: str) -> str:
 
 
 def chat_provider() -> str:
-    """LLM_CHAT_PROVIDER: "ollama" (default, keeps chat off the Gemini quota) or "gemini"."""
+    """LLM_CHAT_PROVIDER: "ollama" (default, local) or "groq" / "gemini" (the cloud chain:
+    Groq, then the Gemini models)."""
     value = (os.getenv("LLM_CHAT_PROVIDER") or "").strip().lower() or DEFAULT_CHAT_PROVIDER
     if value not in PROVIDERS:
         log.warning("Unknown LLM_CHAT_PROVIDER %r, using %s", value, DEFAULT_CHAT_PROVIDER)
@@ -523,8 +574,8 @@ def chat_provider() -> str:
 
 
 def ollama_for_chat() -> bool:
-    """OLLAMA_FOR_CHAT (default false): with LLM_CHAT_PROVIDER=gemini, try Ollama after
-    the Gemini models. Off by default: a slow local model would keep the operator
+    """OLLAMA_FOR_CHAT (default false): with the cloud chain, try Ollama after the
+    Groq and Gemini models. Off by default: a slow local model would keep the operator
     waiting, and the offline answer is instant."""
     return (os.getenv("OLLAMA_FOR_CHAT") or "").strip().lower() in ("1", "true", "yes", "on")
 
@@ -541,15 +592,15 @@ def ask(question: str, use_llm: bool = True) -> str:
     """Answer an ops question for the dashboard chat, fast.
 
     The facts are gathered first (chat_facts) and sent in ONE request, no tools.
-    LLM_CHAT_PROVIDER=gemini: each Gemini model once, CHAT_TIMEOUT_MS each, no
-    same-model retry (429 or timeout -> next model), then Ollama only if
-    OLLAMA_FOR_CHAT, then the offline answer. LLM_CHAT_PROVIDER=ollama (default):
+    LLM_CHAT_PROVIDER=groq or gemini: Groq, then each Gemini model, once each,
+    CHAT_TIMEOUT_MS each, no same-model retry (429 or timeout -> next model), then
+    Ollama only if OLLAMA_FOR_CHAT, then the offline answer. LLM_CHAT_PROVIDER=ollama (default):
     Ollama, then the offline answer. use_llm=False or nothing configured: offline.
     """
     if not use_llm:
         return offline_answer(question, "LLM off")
-    if chat_provider() == "gemini":
-        providers = ("gemini", "ollama") if ollama_for_chat() else ("gemini",)
+    if chat_provider() in CLOUD:
+        providers = PROVIDERS if ollama_for_chat() else CLOUD
     else:
         providers = ("ollama",)
     evidence = chat_facts(question)

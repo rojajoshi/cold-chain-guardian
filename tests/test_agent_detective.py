@@ -689,3 +689,140 @@ def test_investigate_keeps_the_long_timeout(gemini):
 def test_ollama_for_chat_values(monkeypatch, value, on):
     monkeypatch.setenv("OLLAMA_FOR_CHAT", value)
     assert d.ollama_for_chat() is on
+
+
+# ---- Groq: first in the chain ----
+
+@pytest.fixture
+def groq(monkeypatch):
+    """Fake Groq: records each request, returns scripted replies (an int = HTTP error code)."""
+    seen = []
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+
+    def setup(*replies):
+        steps = list(replies)
+
+        def fake(model, system, prompt, json_reply, timeout_ms=d.REQUEST_TIMEOUT_MS):
+            seen.append({"model": model, "prompt": prompt, "json": json_reply, "timeout_ms": timeout_ms})
+            step = steps.pop(0)
+            if isinstance(step, int):
+                raise d.GroqError(step, "error")
+            return step
+        monkeypatch.setattr(d, "_groq_generate", fake)
+        return seen
+    return setup
+
+
+def test_groq_answers_first(groq, gemini):
+    seen = groq(GOOD_REPLY)
+    log = gemini(GOOD_REPLY)
+    r = d.investigate("T07")
+    assert r["mode"] == "llm" and r["model"] == "groq:openai/gpt-oss-120b" and log["models"] == []
+    (req,) = seen
+    assert req["json"] is True and '"verify_driver"' in req["prompt"]
+    assert [e["tool"] for e in r["evidence"]] == list(d.PREFETCHED)
+
+
+def test_groq_429_goes_to_gemini_without_retry(groq, gemini):
+    seen = groq(429)
+    log = gemini(GOOD_REPLY)
+    r = d.investigate("T07")
+    assert r["model"] == "main-model" and len(seen) == 1 and log["sleeps"] == []
+
+
+def test_bad_groq_reply_goes_to_gemini(groq, gemini):
+    groq(json.dumps({"explanation": "About 2 hours 10 minutes until unsafe.",
+                     "recommended_action": "Call the driver", "confidence": "high"}))
+    gemini(GOOD_REPLY)
+    assert d.investigate("T07")["model"] == "main-model"
+
+
+def test_groq_alone_and_groq_failing_alone(groq, gemini, monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY")
+    gemini()
+    groq(GOOD_REPLY, 503)
+    assert d.investigate("T07")["model"] == "groq:openai/gpt-oss-120b"
+    d.clear_cache()
+    r = d.investigate("T07")
+    assert r["mode"] == "offline"
+
+
+def test_chat_cloud_chain_starts_with_groq_at_15_s(groq, gemini, fresh):
+    write_incident(fresh, {**T09_SUSPICIOUS}, {**T07, "rank": 2})
+    seen = groq("T09 is first: tier 1 (suspicious) ranks above all tier 2 trucks.")
+    log = gemini()
+    assert d.ask("why is T09 first?").startswith("T09 is first")
+    assert seen[0]["timeout_ms"] == 15_000 and seen[0]["json"] is False and log["models"] == []
+
+
+def test_chat_groq_then_gemini_then_offline(groq, gemini):
+    seen = groq(429)
+    log = gemini(429, 504)
+    assert d.ask("Which trucks need attention?").startswith("Offline mode")
+    assert len(seen) == 1 and log["models"] == ["main-model", "backup-model"]
+
+
+@pytest.mark.parametrize("provider", ["groq", "gemini"])
+def test_groq_and_gemini_chat_settings_both_mean_the_cloud_chain(groq, monkeypatch, provider):
+    monkeypatch.setenv("LLM_CHAT_PROVIDER", provider)
+    seen = groq("T07 is off route near Altona North.")
+    assert d.ask("Why is T07 offline?") == "T07 is off route near Altona North." and len(seen) == 1
+
+
+def test_ollama_chat_setting_skips_groq(groq, ollama, monkeypatch):
+    monkeypatch.delenv("LLM_CHAT_PROVIDER", raising=False)
+    seen = groq("never")
+    ollama("T07 is off route near Altona North.")
+    assert d.ask("Why is T07 offline?") == "T07 is off route near Altona North." and seen == []
+
+
+def test_groq_request_format(monkeypatch):
+    sent = {}
+
+    class Resp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"choices": [{"message": {"role": "assistant", "content": GOOD_REPLY}}]}
+
+    def post(url, json, timeout, headers):
+        sent.update(url=url, body=json, timeout=timeout, headers=headers)
+        return Resp()
+    import requests
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+    assert d._groq_generate("openai/gpt-oss-120b", "sys", "prompt", json_reply=True, timeout_ms=15_000) == GOOD_REPLY
+    assert sent["url"] == "https://api.groq.com/openai/v1/chat/completions"
+    assert sent["headers"] == {"Authorization": "Bearer test-groq-key"} and sent["timeout"] == 15
+    body = sent["body"]
+    assert body["model"] == "openai/gpt-oss-120b" and body["response_format"] == {"type": "json_object"}
+    assert body["reasoning_effort"] == "low" and body["include_reasoning"] is False
+    assert [m["role"] for m in body["messages"]] == ["system", "user"]
+    d._groq_generate("llama-3.3-70b-versatile", "sys", "prompt", json_reply=False)
+    assert "reasoning_effort" not in sent["body"] and "response_format" not in sent["body"]
+
+
+def test_groq_http_error_carries_the_status(monkeypatch):
+    class Resp:
+        status_code = 429
+        text = '{"error":{"message":"Rate limit reached ... tokens per minute (TPM): Limit 8000"}}'
+
+    import requests
+    monkeypatch.setattr(requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+    with pytest.raises(d.GroqError) as e:
+        d._groq_generate("openai/gpt-oss-120b", "sys", "prompt", json_reply=True)
+    assert e.value.code == 429 and "TPM" in str(e.value)
+
+
+def test_groq_model_from_env(monkeypatch):
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    assert d.groq_model() == "openai/gpt-oss-120b"
+    monkeypatch.setenv("GROQ_MODEL", " openai/gpt-oss-20b ")
+    assert d.groq_model() == "openai/gpt-oss-20b"
+
+
+def test_tests_never_see_the_real_groq_key():
+    assert os.getenv("GROQ_API_KEY") is None  # tests/conftest.py removes it
