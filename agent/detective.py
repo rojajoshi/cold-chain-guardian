@@ -18,8 +18,8 @@ left crosses 60 or 30 min. Otherwise the last explanation is kept, and only the
 countdown numbers (time left, $ at risk) are refreshed from the risk model.
 ask() always calls the LLM.
 
-Fallback: LLM_MODEL, then LLM_FALLBACK_MODEL (each retried once after 2 s on
-503/429), then an offline template built from the truck's own fields and
+Fallback: LLM_MODEL, then each model in LLM_FALLBACK_MODEL (comma-separated;
+each retried once after 2 s on 503/429), then an offline template built from the truck's own fields and
 marked "offline mode", so the demo never breaks.
 """
 import json
@@ -94,9 +94,14 @@ def model_name() -> str:
     return (os.getenv("LLM_MODEL") or "").strip() or DEFAULT_MODEL
 
 
-def fallback_model() -> str | None:
-    """Optional second model (LLM_FALLBACK_MODEL) tried before the offline template."""
-    return (os.getenv("LLM_FALLBACK_MODEL") or "").strip() or None
+def fallback_models() -> list[str]:
+    """Optional backup models, in order (LLM_FALLBACK_MODEL, comma-separated)."""
+    return [m.strip() for m in (os.getenv("LLM_FALLBACK_MODEL") or "").split(",") if m.strip()]
+
+
+def gemini_models() -> list[str]:
+    """LLM_MODEL then the fallbacks, each once."""
+    return list(dict.fromkeys([model_name(), *fallback_models()]))
 
 
 def _generate(model: str, system: str, prompt: str, fns: list) -> str:
@@ -127,14 +132,14 @@ def _retryable(err: Exception) -> bool:
 def _call_llm(system: str, prompt: str, evidence: list, fns: list | None = None) -> str:
     """Ask the LLM, recording every tool call it makes into evidence.
 
-    LLM_MODEL first, then LLM_FALLBACK_MODEL. Each model gets one retry after
+    LLM_MODEL first, then each LLM_FALLBACK_MODEL. Each model gets one retry after
     RETRY_DELAY_S on 503/429. Raises the last error if every attempt fails, so
     the caller can switch to the offline template. fns: the tools the LLM may
     call (default: all of them).
     """
     if not api_key():
         raise RuntimeError("LLM_API_KEY is not set")
-    models = [m for m in dict.fromkeys([model_name(), fallback_model()]) if m]
+    models = gemini_models()
     base = list(evidence)
     last: Exception | None = None
     for model in models:

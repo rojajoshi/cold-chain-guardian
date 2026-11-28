@@ -329,3 +329,20 @@ def test_template_bands_match_time_left():
     assert "under 30 minutes" in d.offline_investigation("T07", t, "test")["explanation"]
     t = {**T07, "worst_case_minutes_left": None}
     assert "can't pass its limit" in d.offline_investigation("T07", t, "test")["explanation"]
+
+
+def test_fallback_models_are_a_comma_separated_list(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", "main")
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", " backup-a, backup-b ,,main")
+    assert d.gemini_models() == ["main", "backup-a", "backup-b"]  # blanks and repeats dropped
+    monkeypatch.delenv("LLM_FALLBACK_MODEL")
+    assert d.gemini_models() == ["main"]
+
+
+def test_each_fallback_model_gets_the_same_retry_rule(gemini, monkeypatch):
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "backup-a,backup-b")
+    log = gemini(429, 429, 503, 400, GOOD_REPLY)
+    assert d.investigate("T07")["mode"] == "llm"
+    # main: 429, retry, 429 -> backup-a: 503, retry, 400 -> backup-b answers
+    assert log["models"] == ["main-model", "main-model", "backup-a", "backup-a", "backup-b"]
+    assert log["sleeps"] == [2, 2]
