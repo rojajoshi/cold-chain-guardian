@@ -50,6 +50,7 @@ THEMES = {
         },
         "stats": [("#38301A", "#FFD25E"), ("#3A1D20", "#FF7A75"), ("#3A2618", "#FFA766"), ("#1C3324", "#7FD69A")],
         "precool": ("#18263D", "#8CB8FF"), "clear": ("#1C3324", "#7FD69A"), "agent": "#2A2142",
+        "delta_bad": "#FF7A75",  # tile delta red, at least 5.2:1 on every stat tile
     },
     # light map: Carto Voyager (CARTO_ROAD), clearer streets and suburb names than Positron
     "light": {
@@ -64,6 +65,7 @@ THEMES = {
         },
         "stats": [("#FFF4CC", "#7A5B00"), ("#FDE2E1", "#B3302B"), ("#FFE8D6", "#A8501A"), ("#DDEEDB", "#3E6B41")],
         "precool": ("#E3EEFD", "#2F5BB7"), "clear": ("#DDEEDB", "#3E6B41"), "agent": "#EDE7FB",
+        "delta_bad": "#B3302B",  # tile delta red, at least 5.08:1 on every stat tile (4.5 needed)
     },
 }
 TEAL_CAUSES = {"patchy_coverage", "no_coverage", "expected_gap"}
@@ -319,7 +321,7 @@ def stats(data: dict, incidents: list[dict]):
     a, b = st.columns(2)
     for n, ((label, _, num, is_money, up_is_good), (bg, fg)) in enumerate(zip(tiles, T["stats"])):
         change = last.get(label, 0)
-        good, bad = T["clear"][1], T["status"]["unsafe"][1]
+        good, bad = T["clear"][1], T["delta_bad"]
         colour = good if changes.delta_is_good(change, up_is_good) else bad
         delta = (f'<div class="d" style="color:{colour}">{changes.delta_text(change, is_money)}</div>'
                  if change else '<div class="d">&nbsp;</div>')
