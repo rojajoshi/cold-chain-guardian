@@ -69,6 +69,9 @@ Rules:
   a quoted number goes stale. Say "the tracker has gone dark", not for how long. If urgency
   matters, use a band: "more than 60 minutes", "under 60 minutes" or "under 30 minutes".
 - If a tool returns an error, say that check was unavailable; don't guess its result.
+- Incidents are ranked by tier first (0 unsafe, 1 suspicious, 2 other), then by score
+  (higher first): a truck in a lower tier ranks above any truck in a higher tier, whatever
+  their scores.
 - Actions are recommendations for a human operator to approve, never done automatically.
 - Be brief and plain: no jargon, no markdown headings."""
 
@@ -86,6 +89,15 @@ returned an error may you call one other tool to fill that gap. Reply with only 
 # Fast path: investigate() runs these itself and sends the results with the prompt, so a
 # typical investigation is one Gemini request instead of one per tool round trip.
 PREFETCHED = ("get_truck", "check_network", "verify_driver", "nearest_depot")
+
+# What the prompt shows of each tool result (compact JSON, only what a reply needs).
+# Evidence and the number check keep the full results.
+TRUCK_PROMPT_FIELDS = ("truck_id", "rank", "tier", "cause", "score", "signals", "suburb", "load",
+                       "last_temp_c", "t_max_c", "worst_case_minutes_left", "default_action")
+INCIDENT_PROMPT_FIELDS = ("rank", "truck_id", "tier", "cause", "score", "worst_case_minutes_left",
+                          "suburb", "load", "default_action")
+OUTAGE_PROMPT_FIELDS = ("window", "duration_min", "technology", "root_cause")
+WARNING_PROMPT_FIELDS = ("truck_id", "suburb", "minutes_until_outage", "outage_minutes", "action")
 
 _cache: dict = {}  # truck_id -> {"key": (cause, tier, band), "result": dict}
 
@@ -246,6 +258,40 @@ def unsupported_numbers(text: str, evidence: list) -> set[str]:
     return _numbers(text) - _allowed_numbers(evidence)
 
 
+def _pick(d: dict, fields) -> dict:
+    return {k: d[k] for k in fields if k in d}
+
+
+def _compact_result(tool: str, r):
+    """The part of one tool result the model needs; errors and unknown tools pass through."""
+    if not isinstance(r, dict) or "error" in r:
+        return r
+    if tool == "get_truck":
+        return _pick(r, TRUCK_PROMPT_FIELDS)
+    if tool == "check_network":
+        return {"suburb": r.get("suburb"), "network": r.get("network"),
+                "current_outages": [_pick(o, OUTAGE_PROMPT_FIELDS) for o in r.get("current_outages", [])],
+                "planned_outages": [_pick(o, OUTAGE_PROMPT_FIELDS) for o in r.get("planned_outages", [])],
+                "planner_gaps": [_pick(g, ("truck_id", "start", "end", "duration_min"))
+                                 for g in r.get("planner_gaps", [])]}
+    if tool == "verify_driver":
+        return _pick(r, ("circle_suburb", "result"))
+    if tool == "nearest_depot":
+        return _pick(r, ("name", "distance_km", "drive_minutes"))
+    if tool == "get_incidents":
+        return {"incidents": [_pick(i, INCIDENT_PROMPT_FIELDS) for i in r.get("incidents", [])]}
+    if tool == "get_precool_warnings":
+        return {"warnings": [_pick(w, WARNING_PROMPT_FIELDS) for w in r.get("warnings", [])]}
+    return r
+
+
+def facts_json(evidence: list) -> str:
+    """Evidence for a prompt: one compact line per tool call."""
+    return "\n".join(json.dumps({"tool": e["tool"], "args": e["args"],
+                                 "result": _compact_result(e["tool"], e["result"])},
+                                separators=(",", ":")) for e in evidence)
+
+
 def _parse_json(text: str) -> dict:
     match = re.search(r"\{.*\}", text, re.S)
     if not match:
@@ -279,7 +325,7 @@ def prefetch(truck_id: str, truck: dict) -> list[dict]:
 
 def _llm_investigation(truck_id: str, truck: dict) -> dict:
     evidence = prefetch(truck_id, truck)
-    prompt = INVESTIGATE_PROMPT.format(truck_id=truck_id, facts=json.dumps(evidence, indent=1))
+    prompt = INVESTIGATE_PROMPT.format(truck_id=truck_id, facts=facts_json(evidence))
     extra = [f for f in tools.TOOLS if f.__name__ not in PREFETCHED]
 
     def check(text: str) -> dict:
@@ -456,7 +502,7 @@ def ask(question: str, use_llm: bool = True) -> str:
             prompt = ASK_PROMPT.format(question=question)
         else:
             evidence = chat_facts(question)
-            prompt = ASK_FACTS_PROMPT.format(question=question, facts=json.dumps(evidence, indent=1))
+            prompt = ASK_FACTS_PROMPT.format(question=question, facts=facts_json(evidence))
 
         def check(text: str, evidence=evidence) -> str:
             bad = unsupported_numbers(text, evidence + [{"question": question}])

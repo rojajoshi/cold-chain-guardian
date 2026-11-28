@@ -92,7 +92,7 @@ def test_investigate_prefetches_checks_then_makes_one_llm_call(llm):
     assert network["network"] == "healthy" and driver["result"] == "FALSE" and depot["drive_minutes"] == 7
     assert "+61400002001" not in json.dumps(r["evidence"])
     (call,) = calls  # one request, with the checks' results in the prompt
-    assert '"verify_driver"' in call["prompt"] and '"drive_minutes": 7' in call["prompt"]
+    assert '"verify_driver"' in call["prompt"] and '"drive_minutes":7' in call["prompt"]
     assert call["tools"] == ["get_incidents", "get_precool_warnings", "locate_phone"]  # only what it lacks
 
 
@@ -487,3 +487,46 @@ def test_unknown_chat_provider_means_ollama(monkeypatch):
     assert d.chat_provider() == "ollama"
     monkeypatch.setenv("LLM_CHAT_PROVIDER", " Gemini ")
     assert d.chat_provider() == "gemini"
+
+
+# ---- ranking rule + compact prompts ----
+
+def test_system_prompt_explains_the_ranking():
+    assert "ranked by tier first (0 unsafe, 1 suspicious, 2 other), then by score" in d.SYSTEM_PROMPT
+
+
+def test_prompt_facts_are_compact_and_only_what_is_needed(llm):
+    calls = llm()
+    r = d.investigate("T07")
+    prompt = calls[0]["prompt"]
+    for gone in ("lat", "lng", "k", "t_out_c", "minutes_since_last_reading", "spoilage_risk_aud",
+                 "phone", "radius_m", "basis", "depot_id"):
+        assert f'"{gone}"' not in prompt
+    for kept in ('"tier":2', '"cause":"off_route"', '"result":"FALSE"', '"network":"healthy"',
+                 '"name":"Laverton North cold store"', '"worst_case_minutes_left":74.9'):
+        assert kept in prompt
+    assert len(d.facts_json(r["evidence"])) < 0.6 * len(json.dumps(r["evidence"], indent=1))
+    assert "lat" in r["evidence"][0]["result"]  # returned evidence stays complete
+
+
+def test_compact_keeps_errors_and_planner_gaps():
+    assert d._compact_result("verify_driver", {"error": "403 not allowed"}) == {"error": "403 not allowed"}
+    net = {"suburb": "Geelong West", "network": "planned_outage", "current_outages": [],
+           "planned_outages": [{"window": "near_future", "start": "x", "end": "y", "duration_min": 134,
+                                "technology": "5G", "root_cause": "Planned Maintenance"}],
+           "planner_gaps": [{"truck_id": "T03", "start": "10:22", "end": "12:35", "duration_min": 134,
+                             "technology": "5G", "root_cause": "Planned Maintenance"}]}
+    out = d._compact_result("check_network", net)
+    assert out["planned_outages"] == [{"window": "near_future", "duration_min": 134, "technology": "5G",
+                                       "root_cause": "Planned Maintenance"}]
+    assert out["planner_gaps"] == [{"truck_id": "T03", "start": "10:22", "end": "12:35", "duration_min": 134}]
+
+
+def test_chat_facts_list_incidents_with_tier_and_score(gemini, ollama, monkeypatch):
+    monkeypatch.delenv("LLM_CHAT_PROVIDER")
+    gemini()
+    seen = ollama("T07 is rank 2.")
+    d.ask("why is T07 second?")
+    prompt = seen[0]["prompt"]
+    assert '"rank":2,"truck_id":"T07","tier":2,"cause":"off_route","score":25200' in prompt
+    assert '"signals"' not in prompt.split('"get_incidents"')[1].split("\n")[0]  # incident rows stay short
