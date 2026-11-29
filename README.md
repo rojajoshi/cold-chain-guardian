@@ -24,8 +24,10 @@ Team **Empyrean** · Telstra IoT Fest 2026
 14. [Tech Stack](#tech-stack)
 15. [Project Structure](#project-structure)
 16. [Getting Started](#getting-started)
-17. [Ideas to Extend Telstra's APIs](#ideas-to-extend-telstras-apis)
-18. [Team](#team)
+17. [Tests](#tests)
+18. [Simulated vs Real](#simulated-vs-real)
+19. [Ideas to Extend Telstra's APIs](#ideas-to-extend-telstras-apis)
+20. [Team](#team)
 
 ---
 
@@ -74,7 +76,7 @@ For every active truck, Guardian:
 3. If the truck will be inside a planned outage window, estimates how long it'll be out of contact.
 4. Uses the risk model to decide what to do **now**, while we can still reach the truck.
 
-> 🔔 **Truck 3** (Melbourne → Geelong) enters a planned outage in **Geelong West** in **40 min**, expected to be out of contact for ~1h 30m (planned maintenance, 4G). Load: insulin, safe limit 8 °C.
+> 🔔 **Truck 3** (Melbourne → Geelong) enters a planned outage in **Geelong West** in **26 min**, expected to be out of contact for ~2h 14m (planned maintenance, 5G). Load: insulin ($30,000), safe limit 8 °C.
 > **Action:** Pre-cool to 3 °C now and confirm the driver has the backup contact number. Silence from Truck 3 during that window will be treated as *expected*, not an emergency.
 
 This flips the problem around: instead of panicking when a truck goes quiet, we **already know why** — and the load is better protected going in.
@@ -151,8 +153,8 @@ This also uses the location APIs the way they're designed to be used — on phon
 ```mermaid
 flowchart LR
     subgraph Sim["🧪 Fleet Simulator"]
-        T1[Trucks: position, temp,<br/>load, route]
-        EV[Event triggers<br/>tracker goes dark, off route]
+        T1[10 trucks: position, temp,<br/>load, route]
+        EV[Scenario events<br/>tracker dark, phone off route,<br/>fridge fail, pre-cool]
     end
 
     subgraph Telstra["📡 Telstra IoT APIs (Sandbox)"]
@@ -163,44 +165,39 @@ flowchart LR
     end
 
     subgraph Core["⚙️ Cold-Chain Guardian Backend"]
-        ING[Signal Ingestor]
         PLAN[Route Outage Planner<br/>pre-cool warnings]
         FUS[Signal Fusion<br/>cause detection]
         RISK[Spoilage Risk Model]
-        RANK[Triage Ranker]
-        DB[(Event Store)]
+        RANK[Triage Ranker<br/>incidents.json]
     end
 
     subgraph AI["🤖 Network Detective Agent"]
-        AG[LLM Agent<br/>reasoning + tools]
+        AG[LLM Agent<br/>Groq → Gemini → offline]
+        LOG[(decision_log.jsonl)]
     end
 
-    subgraph Out["📣 Actions & UI"]
-        DASH[Ops Dashboard<br/>map + ranked list]
-        ALERT[Alerts<br/>SMS / email / call]
-        RR[Pre-cool / reroute]
+    subgraph Out["📣 Ops Dashboard"]
+        DASH[Map, ranked list,<br/>pre-cool alerts, chat]
+        APP[Approve / Reject]
     end
 
-    T1 --> ING
-    EV --> ING
-    ING -->|setup: POST subscriptions| LOC
-    LOC -.->|notifications<br/>sandbox: simulated| ING
+    EV --> T1
     T1 --> PLAN
+    T1 --> FUS
+    LOC -.->|sandbox: no notifications,<br/>simulator stands in| FUS
     NA --> PLAN
-    ING --> FUS
     NA --> FUS
     LV --> FUS
-    LR --> FUS
+    LR --> AG
     FUS --> RISK
-    PLAN --> RISK
+    PLAN --> RANK
     RISK --> RANK
-    RANK --> DB
     RANK --> AG
-    AG -->|calls APIs as tools| Telstra
-    AG --> DASH
-    AG --> ALERT
-    AG --> RR
-    DB --> DASH
+    RANK --> DASH
+    AG --> LOG
+    LOG --> DASH
+    DASH --> APP
+    APP --> LOG
 ```
 
 ### What happens when a tracker goes dark
@@ -228,8 +225,9 @@ sequenceDiagram
     SYS->>SYS: Cause + P(fridge failed) + worst-case time left + priority
     SYS->>AG: Ranked incident list
     AG->>AG: Pick action + write explanation
-    AG->>OPS: Alert / call driver / escalate / reroute
-    AG->>SYS: Log decision
+    AG->>SYS: Log decision (data/decision_log.jsonl)
+    SYS->>OPS: Dashboard: cause, countdown, recommended action
+    OPS->>SYS: Approve / Reject (reroutes and escalations)
 ```
 
 ### What happens before a planned outage
@@ -242,29 +240,29 @@ sequenceDiagram
     participant AG as AI Agent
     participant OPS as Ops Team / Driver
 
-    loop Every few minutes, per active truck
-        PLAN->>NA: Planned outages for areas left on route
-        NA-->>PLAN: near_future / far_future outages<br/>(start, end, duration, root cause, 4G/5G)
-        PLAN->>PLAN: Will the truck be inside an outage window?
+    PLAN->>NA: Planned outages for areas left on each route (one lookup per suburb)
+    NA-->>PLAN: near_future / far_future outages<br/>(start, end, duration, root cause, 4G/5G)
+    loop Every tick, per online truck
+        PLAN->>PLAN: Will the truck be inside an outage window? Minutes until it enters
     end
     PLAN->>RISK: Expected time out of contact
     RISK-->>AG: Is the load safe through the gap?
-    AG->>OPS: "Pre-cool now" / "Swap route" / "No action needed"
+    AG->>OPS: Dashboard alert: "Pre-cool now" / "Swap route" / "No action needed"
 ```
 
 ### Components
 
 | Component | Job |
 |---|---|
-| **Fleet Simulator** | Fake trucks, routes, loads, temps, and driver phones. Every route point has a **suburb + postcode**. **Sends notification-shaped "went dark" events** in place of Loss of Connectivity (sandbox doesn't send them), plus off-route events. Tracks **$ saved** for the demo. |
-| **Signal Ingestor** | Registers tracker subscriptions at setup, then takes in notifications and the latest truck data. |
+| **Fleet Simulator** | 10 simulated trucks on two routes (Melbourne → Geelong, Melbourne → Footscray), with loads, temps and driver phones. Every route point has a **suburb + postcode**. Timed scenario events (`data/scenario.json`) stand in for Loss of Connectivity notifications (the sandbox doesn't send them), plus off-route, fridge-fail and pre-cool events. |
 | **Route Outage Planner** | Checks upcoming route areas against planned outages and raises pre-cool warnings. |
 | **Signal Fusion** | Combines tracker status, driver-phone location check, and network health to find the most likely cause. |
-| **Spoilage Risk Model** | Chance the fridge has failed + worst/best-case time until unsafe. |
-| **Triage Ranker** | Scores and sorts all problem trucks by priority. |
-| **Network Detective Agent** | LLM agent that chooses actions, explains them, and answers ops questions. Uses the Telstra APIs as tools. |
-| **Ops Dashboard** | Live map, ranked incident list, countdown timers, planned-outage warnings, and agent chat. |
-| **Event Store** | Log of every signal, decision, and action. |
+| **Spoilage Risk Model** | Chance the fridge has failed, chance the load is lost another way, and worst-case time until unsafe. |
+| **Triage Ranker** | Scores and sorts all problem trucks by priority, and writes `data/incidents.json` with the warnings and simulated $ saved. |
+| **Network Detective Agent** | LLM agent that investigates the top incidents with the Telstra APIs as tools, explains them in plain English, answers ops questions, and logs every decision to `data/decision_log.jsonl`. |
+| **Simulated $ saved** | Value of loads protected: pre-cooled before a planned outage, or an approved reroute / escalation (`agent/savings.py`). |
+| **Ops Dashboard** | Live map, ranked incident list, countdown timers, planned-outage warnings, Approve / Reject, and agent chat. Refreshes every 2 s. |
+| **Demo runner** | `scripts/run_demo.py`: runs the whole loop, one simulated minute per tick. |
 
 ---
 
@@ -402,8 +400,11 @@ The agent is the decision-making layer on top of the rules and the model.
 
 **Guardrails**
 
-- High-cost actions (rerouting a full load) need human approval in the dashboard
-- Every decision is logged with the signals that led to it
+- Reroutes, escalations and anything for an unsafe load need **human approval** in the dashboard (Approve / Reject)
+- Every decision is logged to `data/decision_log.jsonl`, with the approval when it comes
+- The recommended action starts from the risk model's default action for that cause; quarantine is only allowed for a load that is already unsafe
+- Numbers in an answer must come from a tool result; a reply that invents one is rejected
+- Models are tried in order: **Groq** (`openai/gpt-oss-120b`) → **Gemini** → an **offline template**, so the dashboard always gets an answer
 
 **Example agent output** *(values are made-up examples)*
 
@@ -433,7 +434,7 @@ The sandbox uses mock scenarios, so some things work differently from production
 | Normal number (e.g. `+61412345678`) | `TRUE` | Driver on route |
 | `+61400002001` | `FALSE` | Driver off route (Truck 07) |
 | `+61400002002` | `PARTIAL` | Driver at the edge of the route |
-| `+61400004224` | `422 UNABLE_TO_LOCATE` | Driver unreachable (Truck 09, Footscray trucks) |
+| `+61400004224` | `422 UNABLE_TO_LOCATE` | Driver unreachable (Truck 09, Truck 05 in Footscray, Truck 3 in its planned outage) |
 
 **Route model**
 
@@ -446,21 +447,22 @@ Depot ●──(○)──(○)──(○)──(○)──● Customer
 
 ## Demo Video Scenario
 
-A ~3-minute **recorded demo video** (plus a live run on Finale Day if we're selected), using a simulated fleet of 10 trucks around Melbourne's west and inner suburbs.
+A ~3-minute **recorded demo video** (plus a live run on Finale Day if we're selected), using a simulated fleet of **10 trucks** on two routes: Melbourne → Geelong and Melbourne → Footscray. `scripts/run_demo.py` runs one simulated minute per tick from 10:00, and the dashboard refreshes every 2 seconds.
 
-1. **Normal running** — map shows all trucks green and on route.
-2. **Pre-cool warning** — the agent spots that Truck 3's Melbourne → Geelong route passes through a **planned outage in Geelong West** and tells ops to pre-cool now. When Truck 3 goes quiet later, it's marked *expected* — no panic.
-3. **Trigger events** — the simulator causes:
-   - trucks in **Footscray** going dark during the current outage → *no coverage, wait*
-   - Truck 04's tracker dies but the driver's phone is on route → *tracker fault, call driver*
-   - Truck 07's tracker dies and the driver's phone is **off route** → *something's wrong*
-   - Truck 09: tracker **and** phone silent with healthy network → *suspicious, escalate*
-4. **Triage** — the ranked list puts Truck 09 (suspicious, pinned) and Truck 07 at the top; Footscray trucks and Truck 3 sit low.
-5. **Agent acts** — explains each call, alerts drivers, escalates Truck 09, proposes a reroute for Truck 07.
-6. **Things change** — the Footscray outage drags on, a truck's worst-case time left drops, and the agent escalates it automatically.
-7. **💰 $ saved counter** — a running total on screen ticks up each time a load at risk is saved (pre-cooled, rerouted, or recovered), e.g. *"Loads protected today: $186,000"*. *(Simulated values.)*
+1. **Normal running**: all 10 trucks on the map, on route. Five of them (T01, T02, T06, T08, T10) stay healthy and online the whole run.
+2. **Pre-cool warnings** (minute 1): Geelong West has a recorded **planned maintenance (5G)** window, moved onto the sim clock. Every online truck heading into it gets a pre-cool warning.
+3. **Pre-cools**: T08 at minute 4, Truck 3 at 5, T06 at 7, T01 at 10. *Loads protected* climbs **$0 → $12k → $42k → $60k → $115k**, and each tile shows its last change (e.g. *+$55k*).
+4. **Trigger events**:
+   - **Minute 10**: Truck 04's tracker dies and its fridge fails, but the driver's phone is on route → *tracker fault, call driver*
+   - **Minute 12**: Truck 05 goes dark in **Footscray** during the current outage → *no coverage, wait*
+   - **Minute 15**: Truck 07's tracker dies and the driver's phone is **off route** → *something's wrong, call driver, prepare reroute*
+   - **Minute 18**: Truck 09's tracker **and** phone go silent with a healthy network → *suspicious, escalate to ops + security*
+   - **Minute 22**: Truck 3 goes quiet **inside** its Geelong West window → *expected gap, no alarm*
+5. **Triage**: the ranked list ends with Truck 09 (suspicious, pinned) first, then 07, 04, 3 and 05. Countdowns tick down every minute.
+6. **Agent acts**: it investigates the top 3 whenever a truck's cause, tier or time band changes, and explains each one. Truck 07's reroute and Truck 09's escalation wait for approval.
+7. **Approve**: the operator approves both. Each click shows a toast with that truck's simulated $ (e.g. *"✅ T07 Call driver now approved: +$42k protected"*), and *loads protected* goes up on the next tick. *(Simulated values.)*
 
-This shows the system working in **changing conditions**, not just a static demo.
+Run it with `python -m scripts.run_demo --ticks 30 --speed 6` alongside the dashboard.
 
 ---
 
@@ -499,17 +501,16 @@ This shows the system working in **changing conditions**, not just a static demo
 
 ## Tech Stack
 
-Suggested stack (lightweight, hackathon-friendly):
-
 | Layer | Tool |
 |---|---|
-| Backend / API calls | Python, FastAPI, `requests` |
-| Data & model | pandas, NumPy, scikit-learn |
-| Simulation | Python script generating trucks, routes (circle chains), temps, phones, and events |
-| AI agent | LLM with tool calling (APIs wrapped as tools) |
-| Dashboard | Streamlit (map with `pydeck` or `folium`) |
-| Storage | SQLite |
-| Telstra APIs | TDev Sandbox (mock scenarios) |
+| Language | Python 3.11 |
+| Telstra API calls | `requests`, `python-dotenv` for keys |
+| Simulation, fusion, risk model, ranker | Plain Python (`math`, `datetime`, `zoneinfo`) |
+| AI agent | Groq `openai/gpt-oss-120b` → Google Gemini (both over their REST APIs with `requests`) → offline template. Optional local Ollama. |
+| Dashboard | Streamlit, map with `pydeck` on free Carto basemaps (Voyager / Dark Matter) |
+| State between components | JSON files in `data/` (written atomically), decision log as JSON Lines |
+| Telstra APIs | TDev Sandbox (mock scenarios), with recorded responses in `data/recorded/` |
+| Tests | `pytest` |
 
 ---
 
@@ -521,34 +522,42 @@ cold-chain-guardian/
 ├── requirements.txt
 ├── .env.example              # API keys / tokens (never commit real ones)
 ├── data/
-│   ├── trucks.json           # fleet, loads, safe temp limits, driver phone (test numbers)
-│   ├── routes.json           # routes as chains of circles
+│   ├── trucks.json           # fleet: loads, values, safe temp limits, tracker SIM, driver phone
+│   ├── routes.json           # routes as chains of circles (suburb + postcode)
 │   ├── depots.json           # depot locations
-│   └── sample_incidents.json # handover file between the two halves (sample incidents)
+│   ├── scenario.json         # demo: start positions and timed events per truck
+│   ├── sample_incidents.json # sample incident list (shown until a run writes incidents.json)
+│   └── recorded/             # recorded sandbox responses, used when a live call fails
 ├── simulator/
-│   └── fleet_sim.py          # movement, temps, and "went dark" / off-route events
+│   └── fleet_sim.py          # movement, temps, scenario events → fleet_state.json
 ├── telstra/
-│   ├── __init__.py
 │   ├── client.py             # auth + token handling
 │   ├── loss_of_connectivity.py
 │   ├── network_availability.py   # current + planned outages
 │   ├── location_retrieval.py
 │   └── location_verification.py
 ├── core/
-│   ├── __init__.py
-│   ├── ingestor.py
 │   ├── outage_planner.py     # planned outage pre-cool
 │   ├── fusion.py             # cause detection (tracker + phone + network)
-│   ├── risk_model.py         # p_fail, worst/best case, priority
-│   └── ranker.py
+│   ├── risk_model.py         # p_fail, p_loss, worst-case time left, default actions
+│   ├── ranker.py             # tiers + score → incidents.json
+│   └── files.py              # safe file replace (retries while the dashboard reads)
 ├── agent/
-│   ├── __init__.py
-│   ├── tools.py              # Telstra APIs exposed as agent tools
-│   └── detective.py          # agent prompts + logic
+│   ├── tools.py              # Telstra APIs and incident data exposed as agent tools
+│   ├── detective.py          # prompts, model chain (Groq → Gemini → offline), chat
+│   ├── decision_log.py       # decision_log.jsonl + approvals
+│   └── savings.py            # simulated $ saved
 ├── dashboard/
-│   └── app.py                # Streamlit UI
+│   ├── app.py                # Streamlit UI
+│   └── changes.py            # tile deltas and approval toasts
+├── scripts/
+│   ├── run_demo.py           # the whole loop, one simulated minute per tick
+│   ├── record_na.py          # record Network Availability responses into data/recorded/
+│   └── fake_fused.py         # sample fused state for working on one half alone
+├── tests/                    # pytest
 └── docs/
-    └── sandbox_notes.md      # TDev sandbox test numbers, suburbs, quirks
+    ├── sandbox_notes.md      # TDev sandbox test numbers, suburbs, quirks
+    └── Cold.docx             # project document
 ```
 
 ---
@@ -567,19 +576,55 @@ cold-chain-guardian/
 ```bash
 git clone https://github.com/rojajoshi/cold-chain-guardian.git
 cd cold-chain-guardian
+conda create -n cold-chain python=3.11
+conda activate cold-chain
 pip install -r requirements.txt
-cp .env.example .env      # add your Telstra token and LLM key
+cp .env.example .env      # Windows: copy .env.example .env
 ```
+
+Then fill in `.env`:
+
+| Key | What it's for |
+|---|---|
+| `TELSTRA_TOKEN` | Sandbox token from step 1 (lasts 60 min) |
+| `GROQ_API_KEY`, `GROQ_MODEL` | First model for the agent (free tier, [console.groq.com](https://console.groq.com)); default `openai/gpt-oss-120b` |
+| `LLM_API_KEY`, `LLM_MODEL` | Google Gemini, tried next (free tier, from AI Studio) |
+| `LLM_FALLBACK_MODEL` | Optional extra Gemini models, comma-separated |
+| `LLM_CHAT_PROVIDER` | Dashboard chat: `groq` / `gemini` for the cloud chain, or `ollama` with `OLLAMA_MODEL` for a local model |
+
+**Works with an expired token:** when a live Telstra call fails, Network Availability uses the recorded responses in `data/recorded/`, and Location Verification falls back to the sandbox's known answers for the test numbers. `TELSTRA_TOKEN` must still be set (an old one is fine). With no LLM keys, the agent uses its offline template.
 
 ### 3. Run it
 
 ```bash
-# start the fleet simulator
-python simulator/fleet_sim.py
-
-# start the dashboard
+# terminal 1: the dashboard
 streamlit run dashboard/app.py
+
+# terminal 2: the demo, one simulated minute every 6 seconds
+python -m scripts.run_demo --ticks 30 --speed 6
+
+# or without any LLM calls (offline template)
+python -m scripts.run_demo --ticks 30 --speed 6 --no-llm
 ```
+
+Each run starts a fresh decision log (the last one is kept as `data/decision_log.prev.jsonl`).
+
+---
+
+## Tests
+
+```bash
+python -m pytest -q
+```
+
+329 tests pass, plus 5 live-API tests that are skipped unless asked for. The mocked tests never call Telstra or an LLM.
+
+---
+
+## Simulated vs Real
+
+- **Real:** calls to the four Telstra sandbox APIs (with recorded fallbacks), the LLM calls, the fusion rules, risk model and ranking, the decision log, and the dashboard.
+- **Simulated:** the trucks, their temperatures and routes, the "went dark" events (the sandbox doesn't send Loss of Connectivity notifications), the planned outage window moved onto the sim clock, and the **$ saved** figures.
 
 ---
 
@@ -600,11 +645,11 @@ Things we'd love Telstra's APIs to support next:
 
 | Name | Role |
 |---|---|
-| Thenuli Jayasena | Co-lead · Telstra API client · Signal fusion rules · Dashboard |
-| Roja Joshi | Co-lead · Fleet simulator · Spoilage risk model & triage · AI agent |
+| Roja Joshi | Co-lead · Fleet simulator · Risk model + ranker · Network Availability + Location Retrieval wrappers · Outage planner · AI agent · Demo runner · Dashboard polish |
+| Thenuli Jayasena | Co-lead · Telstra client · Location Verification + Loss of Connectivity · Signal fusion · Dashboard · Project document |
 
 **Both:** pitch video + README
 
-**Handover:** fusion outputs each truck's cause + signals → risk model scores and ranks them into the incident list (`data/sample_incidents.json` format) → dashboard and agent both read it. Everyone can start straight away against the sample file.
+Built with help from **Claude Code**.
 
 Built for **Telstra IoT Fest 2026**.
