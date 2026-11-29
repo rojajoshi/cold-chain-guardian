@@ -6,6 +6,13 @@ Team **Empyrean** · Telstra IoT Fest 2026
 
 ---
 
+## Project documents
+
+- 📄 [Project overview (PDF)](docs/Cold-Chain-Guardian_Overview.pdf)
+- 🗺️ [Architecture diagram (PNG)](docs/architecture.png)
+
+---
+
 ## Table of Contents
 
 1. [The Problem](#the-problem)
@@ -150,54 +157,65 @@ This also uses the location APIs the way they're designed to be used — on phon
 
 ### System overview
 
+![Cold-Chain Guardian architecture: signal, insight, decision, action](docs/architecture.png)
+
 ```mermaid
-flowchart LR
-    subgraph Sim["🧪 Fleet Simulator"]
-        T1[10 trucks: position, temp,<br/>load, route]
-        EV[Scenario events<br/>tracker dark, phone off route,<br/>fridge fail, pre-cool]
+flowchart TB
+    subgraph SIGNAL["1 · SIGNAL"]
+        SETUP["Setup script<br/>(run once)"]
+        SIM["Fleet Simulator<br/>trucks, temps,<br/>routes, phones"]
+        subgraph TEL["Telstra IoT APIs (sandbox)"]
+            LOC["Loss of<br/>Connectivity"]
+            NA["Network<br/>Availability"]
+            LV["Location<br/>Verification"]
+            LR["Location<br/>Retrieval"]
+        end
+        REC[("Recorded /<br/>known answers<br/>(fallback)")]
     end
 
-    subgraph Telstra["📡 Telstra IoT APIs (Sandbox)"]
-        LOC[Loss of Connectivity<br/>tracker SIM]
-        NA[Network Availability<br/>current + planned outages]
-        LV[Location Verification<br/>driver phone]
-        LR[Location Retrieval<br/>driver phone]
+    subgraph INSIGHT["2 · INSIGHT"]
+        PLAN["Outage Planner<br/>pre-cool warnings<br/>+ expected gaps"]
+        FUS["Signal Fusion<br/>tracker + phone + network<br/>= 1 of 6 causes"]
+        RISK["Risk Model<br/>time to unsafe<br/>+ $ at risk"]
     end
 
-    subgraph Core["⚙️ Cold-Chain Guardian Backend"]
-        PLAN[Route Outage Planner<br/>pre-cool warnings]
-        FUS[Signal Fusion<br/>cause detection]
-        RISK[Spoilage Risk Model]
-        RANK[Triage Ranker<br/>incidents.json]
+    subgraph DECISION["3 · DECISION"]
+        RANK["Triage Ranker<br/>tier first, then score"]
+        AG["Network Detective agent<br/>explains cause + action<br/>Groq → Gemini → offline<br/>no invented numbers"]
     end
 
-    subgraph AI["🤖 Network Detective Agent"]
-        AG[LLM Agent<br/>Groq → Gemini → offline]
-        LOG[(decision_log.jsonl)]
+    subgraph ACTION["4 · ACTION"]
+        DASH["Ops Dashboard<br/>map, ranked actions,<br/>alerts, $ protected"]
+        OPS(("Ops person<br/>Approve / Reject<br/>asks the agent"))
+        LOG[("Decision log")]
     end
 
-    subgraph Out["📣 Ops Dashboard"]
-        DASH[Map, ranked list,<br/>pre-cool alerts, chat]
-        APP[Approve / Reject]
-    end
+    NOTE["* Simulated: the sandbox doesn't send<br/>Loss of Connectivity alerts, so the<br/>Fleet Simulator stands in for them"]
 
-    EV --> T1
-    T1 --> PLAN
-    T1 --> FUS
-    LOC -.->|sandbox: no notifications,<br/>simulator stands in| FUS
+    SETUP -->|"subscribe tracker SIMs"| LOC
+    LOC -.->|"went-dark alert*"| FUS
+    SIM -->|"truck state"| FUS
+    SIM --> PLAN
     NA --> PLAN
     NA --> FUS
     LV --> FUS
-    LR --> AG
+    REC -.-> NA
+    REC -.-> LV
+    PLAN -->|"expected gaps"| FUS
     FUS --> RISK
-    PLAN --> RANK
     RISK --> RANK
+    PLAN -->|"pre-cool warnings"| RANK
     RANK --> AG
     RANK --> DASH
+    AG -.->|"checks as tools"| NA
+    AG -.->|"checks as tools"| LV
+    AG -.->|"checks as tools"| LR
     AG --> LOG
     LOG --> DASH
-    DASH --> APP
-    APP --> LOG
+    DASH <--> OPS
+    OPS -->|"approve / reject"| LOG
+
+    style NOTE fill:#fff8e1,stroke:#e0c060,font-size:12px
 ```
 
 ### What happens when a tracker goes dark
@@ -506,7 +524,7 @@ Run it with `python -m scripts.run_demo --ticks 30 --speed 6` alongside the dash
 | Language | Python 3.11 |
 | Telstra API calls | `requests`, `python-dotenv` for keys |
 | Simulation, fusion, risk model, ranker | Plain Python (`math`, `datetime`, `zoneinfo`) |
-| AI agent | Groq `openai/gpt-oss-120b` → Google Gemini (both over their REST APIs with `requests`) → offline template. Optional local Ollama. |
+| AI agent | Groq `openai/gpt-oss-120b` (REST, `requests`) → Google Gemini (`google-genai`) → offline template. Optional local Ollama. |
 | Dashboard | Streamlit, map with `pydeck` on free Carto basemaps (Voyager / Dark Matter) |
 | State between components | JSON files in `data/` (written atomically), decision log as JSON Lines |
 | Telstra APIs | TDev Sandbox (mock scenarios), with recorded responses in `data/recorded/` |
