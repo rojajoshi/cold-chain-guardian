@@ -1,20 +1,11 @@
-# Backend / API calls
-fastapi
-uvicorn
+# Telstra API calls, Groq and Ollama (REST)
 requests
 python-dotenv
 tzdata  # time zones on Windows
 
-# Data & model
-pandas
-numpy
-scikit-learn
-
 # Dashboard
-streamlit==1.41.1  # newer versions fail to install on Windows (path too long)
+streamlit>=1.41
 pydeck
-folium
-streamlit-folium
 
 # AI agent (Network Detective): Google Gemini
 google-genai
